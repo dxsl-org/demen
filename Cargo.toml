@@ -36,3 +36,7 @@ lipos-macros = { path = "vendor/lipos/libs/lipos-macros" }
 
 [profile.dev.package."*"]
 opt-level = 1
+
+[profile.release]
+lto = "thin"
+strip = "symbols"

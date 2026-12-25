@@ -4,8 +4,23 @@ use std::path::{Path, PathBuf};
 
 const MAX_RECENT: usize = 12;
 
+/// Returns the portable `data/recent.json` path when `portable.flag` sits next to `exe_path`.
+pub fn portable_recent_file_for_exe(exe_path: &Path) -> Option<PathBuf> {
+    let dir = exe_path.parent()?;
+    if dir.join("portable.flag").is_file() {
+        Some(dir.join("data").join("recent.json"))
+    } else {
+        None
+    }
+}
+
 /// Returns the default config file path for Demen's recent-files list.
 pub fn default_recent_file() -> Option<PathBuf> {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(portable) = portable_recent_file_for_exe(&exe)
+    {
+        return Some(portable);
+    }
     if let Some(appdata) = std::env::var_os("APPDATA") {
         return Some(PathBuf::from(appdata).join("demen").join("recent.json"));
     }
@@ -73,5 +88,32 @@ fn same_path(a: &str, b: &str) -> bool {
         a.eq_ignore_ascii_case(b)
     } else {
         a == b
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn portable_mode_uses_data_dir_beside_exe_when_flag_present() {
+        let base = std::env::temp_dir().join(format!(
+            "demen-portable-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let exe = base.join("demen.exe");
+        std::fs::write(&exe, b"").unwrap();
+
+        assert_eq!(portable_recent_file_for_exe(&exe), None);
+
+        std::fs::write(base.join("portable.flag"), b"portable\n").unwrap();
+        assert_eq!(
+            portable_recent_file_for_exe(&exe),
+            Some(base.join("data").join("recent.json"))
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

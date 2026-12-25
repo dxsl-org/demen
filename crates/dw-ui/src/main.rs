@@ -1,5 +1,6 @@
 //! Demen — pure offline native desktop Office Suite for `.demen` living documents.
 #![forbid(unsafe_code)]
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use dw_ui::runtime::{DialogBridge, UiMsg};
 use dw_ui::state::UiState;

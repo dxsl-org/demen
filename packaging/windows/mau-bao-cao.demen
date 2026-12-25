@@ -1,0 +1,57 @@
+---
+demen: 1
+title: "Báo cáo Tài chính Quý 3"
+locale: vi-VN
+storage: auto
+params:
+  vat_rate: 0.1
+  period: "Q3/2026"
+---
+
+# Tổng quan {{params.period}} {#sec:tong-quan .slide}
+
+Doanh thu thực tế Quý 3 đạt **{{tbl:q3!C4 | vnd}}** ({{tbl:q3!D4 | pct1}} kế hoạch), thuế VAT dự kiến là **{{=tbl:q3!C4 * params.vat_rate | vnd}}**. Xem bảng @tbl:q3, biểu đồ @fig:chart-q3 và công thức @eq:npv.
+
+```sheet {#tbl:q3 title="Kết quả kinh doanh Quý 3" format="B:vnd, C:vnd, D:pct1"}
+| Hạng mục | Kế hoạch | Thực tế | Tỷ lệ đạt |
+|---|---:|---:|---:|
+| Bán lẻ | 1000000 | 1200000 | =C2/B2 |
+| Doanh nghiệp | 2000000 | 2100000 | =C3/B3 |
+| Tổng cộng | =SUM(B2:B3) | =SUM(C2:C3) | =C4/B4 |
+```
+
+$$
+\text{NPV} = \sum_{t=0}^{n} \frac{CF_t}{(1+r)^t}
+$$ {#eq:npv}
+
+```chart {#fig:chart-q3 type="column" title="So sánh Kế hoạch và Thực tế" exclude_last="true"}
+source: tbl:q3
+x: Hạng mục
+y: [Kế hoạch, Thực tế]
+```
+
+```plot {#fig:decay title="Biến thiên theo chu kỳ"}
+domain: [-6, 6]
+y1: sin(x) * exp(-0.15 * x)
+```
+
+```diagram {#fig:flow type="flowchart" title="Quy trình một tệp .demen"}
+A[Dữ liệu Sheet] --> B[Tính DAG]
+B --> C[Văn bản & Đồ thị]
+B --> D[Slide 16:9]
+```
+
+:::slide {#slide:summary layout="split" title="Tổng kết Quý 3"}
+- Tổng thực tế đạt **{{tbl:q3!C4 | vnd}}** ({{tbl:q3!D4 | pct1}} kế hoạch).
+- Thuế VAT tạm tính ({{params.period}}): **{{=tbl:q3!C4 * params.vat_rate | vnd}}**.
+
+```chart {#fig:slide-q3 type="column" title="Hiệu suất theo mảng" exclude_last="true"}
+source: tbl:q3
+x: Hạng mục
+y: [Kế hoạch, Thực tế]
+```
+
+:::notes
+Sửa 1 ô trong bảng tính sẽ tự động cập nhật văn bản, đồ thị và slide.
+:::
+:::
