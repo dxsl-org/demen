@@ -7,6 +7,22 @@ use crate::state::{DocViewMode, UiState};
 use crate::templates::{DocTemplate, InsertBlockKind};
 use crate::theme::AppearancePreset;
 
+fn primary_shortcut(suffix: &str) -> String {
+    if cfg!(target_os = "macos") {
+        format!("Cmd+{suffix}")
+    } else {
+        format!("Ctrl+{suffix}")
+    }
+}
+
+fn redo_shortcut() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Cmd+Shift+Z"
+    } else {
+        "Ctrl+Y"
+    }
+}
+
 pub fn view(state: &UiState) -> MenuBar {
     let file_menu = build_file_menu(state);
     let insert_menu = build_insert_menu(state);
@@ -53,65 +69,65 @@ fn build_file_menu(state: &UiState) -> Menu {
     Menu::new("&Tệp")
         .item(
             MenuItem::new("Tạo tài liệu trống")
-                .shortcut("Ctrl+N")
+                .shortcut(primary_shortcut("N"))
                 .on_activated(move || s_new.new_tab_from_template(DocTemplate::Blank)),
         )
         .submenu(template_sub)
         .separator()
         .item(
             MenuItem::new("Mở .demen…")
-                .shortcut("Ctrl+O")
+                .shortcut(primary_shortcut("O"))
                 .on_activated(move || s_open.pick_open_file()),
         )
         .item(
             MenuItem::new("Nhập Word / Excel / PowerPoint / CSV…")
-                .shortcut("Ctrl+I")
+                .shortcut(primary_shortcut("I"))
                 .on_activated(move || s_import.pick_import_file()),
         )
         .separator()
         .item(
             MenuItem::new("Lưu")
-                .shortcut("Ctrl+S")
+                .shortcut(primary_shortcut("S"))
                 .on_activated(move || s_save.save_current()),
         )
         .item(
             MenuItem::new("Lưu thành…")
-                .shortcut("Ctrl+Shift+S")
+                .shortcut(primary_shortcut("Shift+S"))
                 .on_activated(move || s_save_as.pick_save_file()),
         )
         .submenu(export_sub)
         .separator()
         .item(
             MenuItem::new("Hoàn tác")
-                .shortcut("Ctrl+Z")
+                .shortcut(primary_shortcut("Z"))
                 .enabled(state.can_undo.map(|b| *b))
                 .on_activated(move || s_undo.undo()),
         )
         .item(
             MenuItem::new("Làm lại")
-                .shortcut("Ctrl+Y")
+                .shortcut(redo_shortcut())
                 .enabled(state.can_redo.map(|b| *b))
                 .on_activated(move || s_redo.redo()),
         )
         .item(
             MenuItem::new("Tìm & Thay thế…")
-                .shortcut("Ctrl+F")
+                .shortcut(primary_shortcut("F"))
                 .on_activated(move || s_find.open_search_bar()),
         )
         .item(
             MenuItem::new("Sửa khối đang chọn")
-                .shortcut("Ctrl+E")
+                .shortcut(primary_shortcut("E"))
                 .on_activated(move || s_edit_blk.edit_selected_block()),
         )
         .item(
             MenuItem::new("Bảng dán/chép Excel · Word…")
-                .shortcut("Ctrl+Shift+V")
+                .shortcut(primary_shortcut("Shift+V"))
                 .on_activated(move || s_interop.show_interop_drawer.update(|v| *v = !*v)),
         )
         .separator()
         .item(
             MenuItem::new("Đóng thẻ hiện tại")
-                .shortcut("Ctrl+W")
+                .shortcut(primary_shortcut("W"))
                 .on_activated(move || {
                     let id = *s_close.active_tab_id.get();
                     s_close.close_tab(id);
@@ -130,7 +146,7 @@ fn build_insert_menu(state: &UiState) -> Menu {
     let s_img = state.clone();
     menu.separator().item(
         MenuItem::new("Chèn ảnh vào .demen ZIP (PNG/JPG/WebP/SVG)…")
-            .shortcut("Ctrl+Shift+P")
+            .shortcut(primary_shortcut("Shift+P"))
             .on_activated(move || s_img.pick_insert_image()),
     )
 }
@@ -156,19 +172,19 @@ fn build_view_menu(state: &UiState) -> Menu {
     Menu::new("&Xem")
         .item(
             MenuItem::new("Chế độ Tài liệu (Trang biên tập + Bảng lưới)")
-                .shortcut("Ctrl+1")
+                .shortcut(primary_shortcut("1"))
                 .checked(state.doc_view_mode.map(|m| *m == DocViewMode::Document))
                 .on_activated(move || s_doc.doc_view_mode.set(DocViewMode::Document)),
         )
         .item(
             MenuItem::new("Chế độ Chia đôi (Mã nguồn | Tài liệu)")
-                .shortcut("Ctrl+2")
+                .shortcut(primary_shortcut("2"))
                 .checked(state.doc_view_mode.map(|m| *m == DocViewMode::Split))
                 .on_activated(move || s_split.doc_view_mode.set(DocViewMode::Split)),
         )
         .item(
             MenuItem::new("Chế độ Mã nguồn .demen")
-                .shortcut("Ctrl+3")
+                .shortcut(primary_shortcut("3"))
                 .checked(state.doc_view_mode.map(|m| *m == DocViewMode::Source))
                 .on_activated(move || s_src.doc_view_mode.set(DocViewMode::Source)),
         )
@@ -181,7 +197,7 @@ fn build_view_menu(state: &UiState) -> Menu {
         .separator()
         .item(
             MenuItem::new("Hiện / Ẩn Mục lục")
-                .shortcut("Ctrl+B")
+                .shortcut(primary_shortcut("B"))
                 .checked(state.show_outline.map(|b| *b))
                 .on_activated(move || s_outline.show_outline.update(|v| *v = !*v)),
         )
@@ -226,4 +242,23 @@ fn build_storage_menu(state: &UiState) -> Menu {
                 )
                 .on_activated(move || s_zip.set_storage_policy(StoragePolicy::AlwaysCompressed)),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lipos::shortcuts::KeyCombo;
+
+    #[test]
+    fn platform_menu_shortcuts_parse_cleanly() {
+        for suffix in ["N", "O", "I", "S", "Shift+S", "Z", "F", "E", "Shift+V", "W", "Shift+P", "1", "2", "3", "B"] {
+            let combo = primary_shortcut(suffix);
+            assert!(
+                KeyCombo::parse(&combo).is_some(),
+                "failed to parse shortcut: {combo}"
+            );
+        }
+        assert!(KeyCombo::parse(redo_shortcut()).is_some());
+        assert!(KeyCombo::parse("F5").is_some());
+    }
 }

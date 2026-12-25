@@ -22,7 +22,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
-rfd = "0.17"
+rfd = { version = "0.17", default-features = false, features = ["xdg-portal", "wayland"] }
 pollster = "1"
 
 [dev-dependencies]

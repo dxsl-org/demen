@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Demen
+GenericName=Living Document Office Suite
+Comment=Offline office suite for unified .demen living documents (text, spreadsheets, math, charts, 16:9 slides)
+Exec=demen %F
+Icon=demen
+Terminal=false
+Categories=Office;WordProcessor;Spreadsheet;Presentation;
+MimeType=application/x-demen;
+StartupNotify=true
+Keywords=demen;markdown;spreadsheet;slides;latex;office;

@@ -1,5 +1,6 @@
 //! Lightweight offline JSON persistence for recently opened `.demen` documents.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 const MAX_RECENT: usize = 12;
@@ -14,6 +15,35 @@ pub fn portable_recent_file_for_exe(exe_path: &Path) -> Option<PathBuf> {
     }
 }
 
+/// Resolves the non-portable config path from environment variables for Windows, Linux, or macOS.
+pub fn config_recent_file(
+    appdata: Option<&OsStr>,
+    xdg: Option<&OsStr>,
+    home: Option<&OsStr>,
+    is_macos: bool,
+) -> Option<PathBuf> {
+    if let Some(appdata) = appdata.filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(appdata).join("demen").join("recent.json"));
+    }
+    if let Some(xdg) = xdg.filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(xdg).join("demen").join("recent.json"));
+    }
+    home.filter(|v| !v.is_empty()).map(|home| {
+        if is_macos {
+            PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+                .join("demen")
+                .join("recent.json")
+        } else {
+            PathBuf::from(home)
+                .join(".config")
+                .join("demen")
+                .join("recent.json")
+        }
+    })
+}
+
 /// Returns the default config file path for Demen's recent-files list.
 pub fn default_recent_file() -> Option<PathBuf> {
     if let Ok(exe) = std::env::current_exe()
@@ -21,13 +51,15 @@ pub fn default_recent_file() -> Option<PathBuf> {
     {
         return Some(portable);
     }
-    if let Some(appdata) = std::env::var_os("APPDATA") {
-        return Some(PathBuf::from(appdata).join("demen").join("recent.json"));
-    }
-    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
-        return Some(PathBuf::from(xdg).join("demen").join("recent.json"));
-    }
-    std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config").join("demen").join("recent.json"))
+    let appdata = std::env::var_os("APPDATA");
+    let xdg = std::env::var_os("XDG_CONFIG_HOME");
+    let home = std::env::var_os("HOME");
+    config_recent_file(
+        appdata.as_deref(),
+        xdg.as_deref(),
+        home.as_deref(),
+        cfg!(target_os = "macos"),
+    )
 }
 
 /// Loads up to 12 recent document paths from `path`, ignoring missing or corrupt files.
@@ -115,5 +147,37 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn config_recent_file_handles_windows_linux_and_macos() {
+        let appdata = OsStr::new(r"C:\Users\Admin\AppData\Roaming");
+        assert_eq!(
+            config_recent_file(Some(appdata), None, None, false),
+            Some(PathBuf::from(appdata).join("demen").join("recent.json"))
+        );
+
+        let xdg = OsStr::new("/home/alice/.xdg");
+        let home = OsStr::new("/home/alice");
+        assert_eq!(
+            config_recent_file(None, Some(xdg), Some(home), false),
+            Some(PathBuf::from(xdg).join("demen").join("recent.json"))
+        );
+        assert_eq!(
+            config_recent_file(None, Some(OsStr::new("")), Some(home), false),
+            Some(PathBuf::from(home).join(".config").join("demen").join("recent.json"))
+        );
+
+        let mac_home = OsStr::new("/Users/alice");
+        assert_eq!(
+            config_recent_file(None, None, Some(mac_home), true),
+            Some(
+                PathBuf::from(mac_home)
+                    .join("Library")
+                    .join("Application Support")
+                    .join("demen")
+                    .join("recent.json")
+            )
+        );
     }
 }

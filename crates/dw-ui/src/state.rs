@@ -1508,15 +1508,12 @@ impl UiState {
 
     pub fn pick_open_file(&self) {
         if let Some(bridge) = &self.bridge {
-            bridge.spawn_dialog(|| {
-                let picked = pollster::block_on(
-                    rfd::AsyncFileDialog::new()
-                        .set_title("Mở tài liệu .demen")
-                        .add_filter("Tài liệu Demen / Markdown", &["demen", "md"])
-                        .pick_file(),
-                )
-                .map(|h| h.path().to_string_lossy().into_owned());
-                UiMsg::PickedOpen(picked)
+            let fut = rfd::AsyncFileDialog::new()
+                .set_title("Mở tài liệu .demen")
+                .add_filter("Tài liệu Demen / Markdown", &["demen", "md"])
+                .pick_file();
+            bridge.spawn_future(fut, |picked| {
+                UiMsg::PickedOpen(picked.map(|h| h.path().to_string_lossy().into_owned()))
             });
         }
     }
@@ -1531,49 +1528,40 @@ impl UiState {
                 .and_then(|n| n.to_str())
                 .map(str::to_owned)
                 .unwrap_or_else(|| "tai-lieu.demen".to_owned());
-            bridge.spawn_dialog(move || {
-                let picked = pollster::block_on(
-                    rfd::AsyncFileDialog::new()
-                        .set_title("Lưu tài liệu .demen")
-                        .set_file_name(suggested)
-                        .add_filter("Tài liệu Demen", &["demen"])
-                        .save_file(),
-                )
-                .map(|h| h.path().to_string_lossy().into_owned());
-                UiMsg::PickedSave(picked)
+            let fut = rfd::AsyncFileDialog::new()
+                .set_title("Lưu tài liệu .demen")
+                .set_file_name(suggested)
+                .add_filter("Tài liệu Demen", &["demen"])
+                .save_file();
+            bridge.spawn_future(fut, |picked| {
+                UiMsg::PickedSave(picked.map(|h| h.path().to_string_lossy().into_owned()))
             });
         }
     }
 
     pub fn pick_import_file(&self) {
         if let Some(bridge) = &self.bridge {
-            bridge.spawn_dialog(|| {
-                let picked = pollster::block_on(
-                    rfd::AsyncFileDialog::new()
-                        .set_title("Nhập từ Excel, Word, PowerPoint hoặc CSV")
-                        .add_filter(
-                            "Office & Bảng dữ liệu",
-                            &["xlsx", "docx", "pptx", "csv", "tsv", "demen"],
-                        )
-                        .pick_file(),
+            let fut = rfd::AsyncFileDialog::new()
+                .set_title("Nhập từ Excel, Word, PowerPoint hoặc CSV")
+                .add_filter(
+                    "Office & Bảng dữ liệu",
+                    &["xlsx", "docx", "pptx", "csv", "tsv", "demen"],
                 )
-                .map(|h| h.path().to_string_lossy().into_owned());
-                UiMsg::PickedImport(picked)
+                .pick_file();
+            bridge.spawn_future(fut, |picked| {
+                UiMsg::PickedImport(picked.map(|h| h.path().to_string_lossy().into_owned()))
             });
         }
     }
 
     pub fn pick_insert_image(&self) {
         if let Some(bridge) = &self.bridge {
-            bridge.spawn_dialog(|| {
-                let picked = pollster::block_on(
-                    rfd::AsyncFileDialog::new()
-                        .set_title("Chèn ảnh vào tài liệu .demen (đóng gói ZIP)")
-                        .add_filter("Hình ảnh", &["png", "jpg", "jpeg", "webp", "svg"])
-                        .pick_file(),
-                )
-                .map(|h| h.path().to_string_lossy().into_owned());
-                UiMsg::PickedImage(picked)
+            let fut = rfd::AsyncFileDialog::new()
+                .set_title("Chèn ảnh vào tài liệu .demen (đóng gói ZIP)")
+                .add_filter("Hình ảnh", &["png", "jpg", "jpeg", "webp", "svg"])
+                .pick_file();
+            bridge.spawn_future(fut, |picked| {
+                UiMsg::PickedImage(picked.map(|h| h.path().to_string_lossy().into_owned()))
             });
         }
     }
@@ -1590,16 +1578,13 @@ impl UiState {
                 .and_then(|s| s.to_str())
                 .map(str::to_owned)
                 .unwrap_or_else(|| "tai-lieu-demen".to_owned());
-            bridge.spawn_dialog(move || {
-                let picked = pollster::block_on(
-                    rfd::AsyncFileDialog::new()
-                        .set_title(format!("Xuất sang {}", fmt.label()))
-                        .set_file_name(format!("{stem}.{ext}"))
-                        .add_filter(fmt.label(), &[ext])
-                        .save_file(),
-                )
-                .map(|h| h.path().to_string_lossy().into_owned());
-                UiMsg::PickedExport(fmt, picked)
+            let fut = rfd::AsyncFileDialog::new()
+                .set_title(format!("Xuất sang {}", fmt.label()))
+                .set_file_name(format!("{stem}.{ext}"))
+                .add_filter(fmt.label(), &[ext])
+                .save_file();
+            bridge.spawn_future(fut, move |picked| {
+                UiMsg::PickedExport(fmt, picked.map(|h| h.path().to_string_lossy().into_owned()))
             });
         }
     }

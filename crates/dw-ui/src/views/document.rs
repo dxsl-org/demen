@@ -169,8 +169,13 @@ fn inline_block_editor_view(state: &UiState) -> impl IntoNode {
                 .gap(6.0)
                 .child(
                     Text::new(state.doc_editing_block.map(|b| {
+                        let save_hint = if cfg!(target_os = "macos") {
+                            "Cmd+Enter để lưu"
+                        } else {
+                            "Ctrl+Enter để lưu"
+                        };
                         b.as_ref()
-                            .map(|x| format!("✎ Đang sửa: {}  (Ctrl+Enter để lưu)", x.label))
+                            .map(|x| format!("✎ Đang sửa: {}  ({save_hint})", x.label))
                             .unwrap_or_default()
                     }))
                     .font_size(13.0)
