@@ -1,17 +1,17 @@
-//! Interactive Outline sidebar listing headings, spreadsheets, visuals, math, and slides.
+//! Quiet outline navigation sidebar harmonizing with Lipos and Paper aesthetics.
 
 use lipos::prelude::*;
 use lipos::widgets::{Button, Card, Divider, FlexBox, ScrollArea, Text};
 
 use crate::document_engine::OutlineItem;
-use crate::state::{DocViewMode, UiState};
+use crate::state::UiState;
 
 pub fn view(state: &UiState) -> impl IntoNode {
     let s_item = state.clone();
     let list = FlexBox::column()
         .width(Length::Fill)
         .hug()
-        .gap(4.0)
+        .gap(3.0)
         .repeat(&state.doc_outline, move |item: Signal<OutlineItem>, _| {
             let st = s_item.clone();
             let it = item.clone();
@@ -24,13 +24,12 @@ pub fn view(state: &UiState) -> impl IntoNode {
                 };
                 format!("{mark}{} {}", o.kind_icon, o.label)
             });
-            Button::new(label).on_clicked(move || {
-                let cur = it.get().clone();
-                st.select_outline_item(&cur);
-                if cur.slide_index.is_some() && *st.doc_view_mode.get() == DocViewMode::Slides {
-                    // already synced slide index
-                }
-            })
+            Button::new(label)
+                .font_size(12.5)
+                .on_clicked(move || {
+                    let cur = it.get().clone();
+                    st.select_outline_item(&cur);
+                })
         });
 
     Card::new(
@@ -39,8 +38,8 @@ pub fn view(state: &UiState) -> impl IntoNode {
             .height(Length::Fill)
             .gap(6.0)
             .child(
-                Text::new("Mục lục tài liệu")
-                    .font_size(14.0)
+                Text::new("Mục lục")
+                    .font_size(13.5)
                     .font_weight(FontWeight::SemiBold),
             )
             .child(Text::new(&state.doc_stats_line).font_size(11.5))

@@ -25,8 +25,9 @@ pub use calc::{
     EvaluatedSheet, RefTarget, evaluate,
 };
 pub use edit::{
-    add_sheet_column, add_sheet_row, delete_block, delete_sheet_row, edit_sheet_cell,
-    insert_block_after, move_block, replace_block_source, update_frontmatter_title,
+    add_sheet_column, add_sheet_row, delete_block, delete_sheet_column, delete_sheet_row,
+    edit_sheet_cell, insert_block_after, move_block, replace_block_source, set_sheet_column_format,
+    update_frontmatter_title,
 };
 pub use format::{FormatSpec, format_value};
 pub use interop::{

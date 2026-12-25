@@ -3,10 +3,9 @@
 
 use dw_ui::runtime::{DialogBridge, UiMsg};
 use dw_ui::state::UiState;
-use dw_ui::theme::{DEMEN_DESIGN, ThemeMode};
 use dw_ui::views;
 use lipos::App;
-use lipos::theme::{SystemPalette, system_palette};
+use lipos::theme::system_palette;
 use tracing_subscriber::EnvFilter;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -23,28 +22,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .centered(true)
         .run_app(move |renderer| {
             let ui_state = UiState::new(Some(bridge.clone()));
-            ui_state.system_palette.set(system_palette());
+            let sys = system_palette();
+            ui_state.system_palette.set(sys);
             ui_state.load_recent();
 
             let ui_theme = ui_state.clone();
-            let theme_sub = ui_state.theme_mode.subscribe(move || {
+            let theme_sub = ui_state.appearance.subscribe(move || {
                 ui_theme.refresh_render_only();
             });
-            ui_state.theme_mode.keep(theme_sub);
+            ui_state.appearance.keep(theme_sub);
 
             let mut app = App::with_fonts(
                 views::root_view(&ui_state),
                 renderer,
                 lipos_winit::system_fonts(),
             );
-            app.set_font_size(14.0);
-            app.set_design(&DEMEN_DESIGN);
+            app.set_font_size(14.5);
 
-            let palette_sig = ui_state.theme_mode.map(|mode| match mode {
-                ThemeMode::System => system_palette(),
-                ThemeMode::Light => SystemPalette::Light,
-                ThemeMode::Dark => SystemPalette::Dark,
-            });
+            let design_sig = ui_state.appearance.map(|preset| preset.design());
+            let palette_sig = ui_state.appearance.map(move |preset| preset.palette(sys));
+            app.follow_design(design_sig);
             app.follow_palette(palette_sig);
 
             let tx = app.channel({

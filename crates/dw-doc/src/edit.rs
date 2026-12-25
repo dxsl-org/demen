@@ -233,6 +233,249 @@ pub fn delete_sheet_row(
     Ok(out)
 }
 
+/// Deletes column `col_0based` from `sheet_id`, keeping at least 1 column.
+pub fn delete_sheet_column(
+    source: &str,
+    sheet_id: &str,
+    col_0based: usize,
+) -> Result<String, DocError> {
+    let doc = parse(source)?;
+    let target_norm = normalize_id(sheet_id);
+    let sheet = find_sheet(&doc.blocks, sheet_id, target_norm)
+        .ok_or_else(|| DocError::SheetNotFound(sheet_id.to_owned()))?;
+    let col_count = sheet.col_count();
+    if col_count <= 1 || col_0based >= col_count {
+        return Err(DocError::CellNotFound {
+            sheet_id: sheet_id.to_owned(),
+            row: 1,
+            col: col_0based,
+        });
+    }
+
+    let block_slice = &source[sheet.span.start..sheet.span.end];
+    let lines: Vec<&str> = block_slice.split('\n').collect();
+    let last_idx = lines.len().saturating_sub(1);
+    let mut rewritten = Vec::with_capacity(lines.len());
+
+    for (idx, raw_line) in lines.iter().enumerate() {
+        let had_cr = raw_line.ends_with('\r');
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        let trimmed = line.trim();
+        let is_fence = idx == 0
+            || (idx == last_idx && (trimmed.starts_with("```") || trimmed.starts_with("~~~")));
+
+        if !is_fence && trimmed.starts_with('|') {
+            let new_line = remove_pipe_column(line, col_0based);
+            rewritten.push(if had_cr {
+                format!("{new_line}\r")
+            } else {
+                new_line
+            });
+        } else {
+            rewritten.push((*raw_line).to_owned());
+        }
+    }
+
+    let updated_block = rewritten.join("\n");
+    let mut out = String::with_capacity(source.len());
+    out.push_str(&source[..sheet.span.start]);
+    out.push_str(&updated_block);
+    out.push_str(&source[sheet.span.end..]);
+    Ok(out)
+}
+
+/// Sets or clears the column number/currency format specification (e.g. `Some("vnd")`,
+/// `Some("pct1")`, or `None`) for `col_0based` on `sheet_id`'s opening fence line.
+pub fn set_sheet_column_format(
+    source: &str,
+    sheet_id: &str,
+    col_0based: usize,
+    format_spec: Option<&str>,
+) -> Result<String, DocError> {
+    let doc = parse(source)?;
+    let target_norm = normalize_id(sheet_id);
+    let sheet = find_sheet(&doc.blocks, sheet_id, target_norm)
+        .ok_or_else(|| DocError::SheetNotFound(sheet_id.to_owned()))?;
+    if col_0based >= sheet.col_count().max(1) {
+        return Err(DocError::CellNotFound {
+            sheet_id: sheet_id.to_owned(),
+            row: 1,
+            col: col_0based,
+        });
+    }
+
+    let col_letters = crate::calc::col_to_letters(col_0based);
+    let mut map = std::collections::BTreeMap::<String, String>::new();
+    for (col, fmt) in &sheet.column_formats {
+        if let Some(s) = format_spec_to_str(*fmt) {
+            map.insert(col.to_ascii_uppercase(), s);
+        }
+    }
+    match format_spec.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(spec) => {
+            map.insert(col_letters, spec.to_owned());
+        }
+        None => {
+            map.remove(&col_letters);
+        }
+    }
+
+    let block_slice = &source[sheet.span.start..sheet.span.end];
+    let first_nl = block_slice.find('\n').unwrap_or(block_slice.len());
+    let first_raw = &block_slice[..first_nl];
+    let had_cr = first_raw.ends_with('\r');
+    let first_line = first_raw.strip_suffix('\r').unwrap_or(first_raw);
+
+    let updated_first = rewrite_fence_format_attr(first_line, &map);
+    let mut out = String::with_capacity(source.len() + 32);
+    out.push_str(&source[..sheet.span.start]);
+    out.push_str(&updated_first);
+    if had_cr {
+        out.push('\r');
+    }
+    out.push_str(&block_slice[first_nl..]);
+    out.push_str(&source[sheet.span.end..]);
+    Ok(out)
+}
+
+fn format_spec_to_str(fmt: crate::format::FormatSpec) -> Option<String> {
+    use crate::format::FormatSpec;
+    match fmt {
+        FormatSpec::Auto => None,
+        FormatSpec::Int => Some("int".to_owned()),
+        FormatSpec::Vnd => Some("vnd".to_owned()),
+        FormatSpec::Usd => Some("usd".to_owned()),
+        FormatSpec::Pct(p) => Some(format!("pct{p}")),
+        FormatSpec::Num(p) => Some(format!("num{p}")),
+    }
+}
+
+fn rewrite_fence_format_attr(
+    fence_line: &str,
+    formats: &std::collections::BTreeMap<String, String>,
+) -> String {
+    let trimmed = fence_line.trim_end();
+    let format_attr = if formats.is_empty() {
+        None
+    } else {
+        let joined = formats
+            .iter()
+            .map(|(k, v)| format!("{k}:{v}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        Some(format!("format=\"{joined}\""))
+    };
+
+    if trimmed.ends_with('}') && !trimmed.ends_with("}}")
+        && let Some(open) = find_attr_brace_start(trimmed)
+    {
+        let prefix = trimmed[..open].trim_end();
+        let inner = &trimmed[open + 1..trimmed.len() - 1];
+        let mut tokens = split_attr_tokens(inner);
+        tokens.retain(|t| !t.trim_start().starts_with("format="));
+        if let Some(attr) = format_attr {
+            tokens.push(attr);
+        }
+        return if tokens.is_empty() {
+            prefix.to_owned()
+        } else {
+            format!("{prefix} {{{}}}", tokens.join(" "))
+        };
+    }
+
+    match format_attr {
+        Some(attr) => format!("{trimmed} {{{attr}}}"),
+        None => trimmed.to_owned(),
+    }
+}
+
+fn find_attr_brace_start(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut in_quote: Option<u8> = None;
+    let mut open_pos = None;
+    for (pos, &b) in bytes.iter().enumerate() {
+        if let Some(q) = in_quote {
+            if b == q && (pos == 0 || bytes[pos - 1] != b'\\') {
+                in_quote = None;
+            }
+            continue;
+        }
+        if b == b'"' || b == b'\'' {
+            in_quote = Some(b);
+            continue;
+        }
+        if b == b'{' {
+            open_pos = Some(pos);
+        }
+    }
+    let start = open_pos?;
+    if start > 0 && bytes[start - 1].is_ascii_whitespace() {
+        Some(start)
+    } else {
+        None
+    }
+}
+
+fn split_attr_tokens(inner: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    for ch in inner.chars() {
+        if let Some(q) = quote {
+            cur.push(ch);
+            if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        if ch == '"' || ch == '\'' {
+            quote = Some(ch);
+            cur.push(ch);
+        } else if ch.is_whitespace() {
+            if !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
+            }
+        } else {
+            cur.push(ch);
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+fn remove_pipe_column(line: &str, col_0based: usize) -> String {
+    let bytes = line.as_bytes();
+    let mut pipes = Vec::new();
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'|' {
+            let mut backslashes = 0usize;
+            let mut k = i;
+            while k > 0 && bytes[k - 1] == b'\\' {
+                backslashes += 1;
+                k -= 1;
+            }
+            if backslashes.is_multiple_of(2) {
+                pipes.push(i);
+            }
+        }
+    }
+    if pipes.len() < 2 {
+        return line.to_owned();
+    }
+    let mut segments: Vec<&str> = pipes
+        .windows(2)
+        .map(|pair| &line[pair[0] + 1..pair[1]])
+        .collect();
+    if col_0based < segments.len() {
+        segments.remove(col_0based);
+    }
+    let indent_len = pipes[0];
+    let indent = &line[..indent_len];
+    format!("{indent}|{}|", segments.join("|"))
+}
+
 /// Replaces top-level `doc.blocks[block_index]` cleanly with `new_block_source`.
 pub fn replace_block_source(
     source: &str,

@@ -1,6 +1,6 @@
-//! Office toolbar combining View Modes, Undo/Redo, Quick-Insert blocks, and Interop/Export.
+//! Streamlined Office toolbar: primary actions (outline, view modes, undo/redo, save, search,
+//! direct OS clipboard paste, appearance preset) + compact quick-insert strip.
 
-use dw_doc::StoragePolicy;
 use lipos::prelude::*;
 use lipos::widgets::{Button, Divider, FlexBox, Text};
 
@@ -8,19 +8,17 @@ use crate::state::{DocViewMode, UiState};
 use crate::templates::InsertBlockKind;
 
 pub fn view(state: &UiState) -> impl IntoNode {
+    let s_outline = state.clone();
     let s_undo = state.clone();
     let s_redo = state.clone();
     let s_save = state.clone();
-    let s_open = state.clone();
-    let s_import = state.clone();
-    let s_fmt = state.clone();
+    let s_find = state.clone();
+    let s_paste = state.clone();
     let s_export = state.clone();
-    let s_interop = state.clone();
-    let s_outline = state.clone();
-    let s_policy = state.clone();
-    let s_theme = state.clone();
+    let s_fmt = state.clone();
+    let s_design = state.clone();
 
-    let mut mode_row = lipos::row![].gap(4.0).align_items(AlignItems::Center);
+    let mut mode_row = lipos::row![].gap(3.0).align_items(AlignItems::Center);
     for mode in DocViewMode::ALL {
         let st = state.clone();
         let label = state.doc_view_mode.map(move |cur| {
@@ -35,55 +33,57 @@ pub fn view(state: &UiState) -> impl IntoNode {
         }));
     }
 
-    let policy_label = state.doc_storage_policy.map(|p| match p {
-        StoragePolicy::Auto { threshold_bytes } => {
-            format!("Nén tự động (≥{} KB)", threshold_bytes / 1024)
-        }
-        StoragePolicy::PlainText => "UTF-8 thuần".to_owned(),
-        StoragePolicy::AlwaysCompressed => "Luôn nén ZIP".to_owned(),
-    });
-
-    let export_fmt_label = state
-        .doc_export_format
-        .map(|f| format!("Định dạng: {}", f.label()));
-
-    let row1 = lipos::row![
+    let primary_row = lipos::row![
         Button::new(state.show_outline.map(|on| {
-            if *on { "☰ Ẩn mục lục" } else { "☰ Mục lục" }.to_owned()
+            if *on { "☰" } else { "☰ Mục lục" }.to_owned()
         }))
         .on_clicked(move || s_outline.show_outline.update(|v| *v = !*v)),
         mode_row,
-        Button::new("↶ Hoàn tác").on_clicked(move || s_undo.undo()),
-        Button::new("↷ Làm lại").on_clicked(move || s_redo.redo()),
-        Button::new("Mở…").on_clicked(move || s_open.pick_open_file()),
+        Button::new("↶").on_clicked(move || s_undo.undo()),
+        Button::new("↷").on_clicked(move || s_redo.redo()),
         Button::new("Lưu").on_clicked(move || s_save.save_current()),
-        Button::new("Nhập Office…").on_clicked(move || s_import.pick_import_file()),
-        Button::new(export_fmt_label).on_clicked(move || s_fmt.cycle_export_format()),
+        Button::new("🔍 Tìm").on_clicked(move || {
+            if *s_find.show_search_bar.get() {
+                s_find.show_search_bar.set(false);
+            } else {
+                s_find.open_search_bar();
+            }
+        }),
+        Button::new("📋 Dán").on_clicked_cx(move |cx, _| {
+            if let Some(clip) = cx.platform().clipboard_text()
+                && !clip.trim().is_empty()
+            {
+                s_paste.paste_clipboard_text(&clip);
+            } else {
+                s_paste.show_interop_drawer.update(|v| *v = !*v);
+            }
+        }),
+        Button::new(state.doc_export_format.map(|f| format!("Xuất: {}", f.label())))
+            .on_clicked(move || s_fmt.cycle_export_format()),
         Button::new("Xuất…").on_clicked(move || s_export.pick_export_file()),
-        Button::new("Dán/Chép Excel·Word")
-            .on_clicked(move || s_interop.show_interop_drawer.update(|v| *v = !*v)),
-        Button::new(policy_label).on_clicked(move || s_policy.cycle_storage_policy()),
-        Button::new(state.theme_mode.map(|m| format!("Giao diện: {}", m.label())))
-            .on_clicked(move || s_theme.cycle_theme_mode()),
+        Button::new(state.appearance.map(|a| format!("✦ {}", a.label())))
+            .on_clicked(move || s_design.cycle_appearance()),
     ]
     .gap(6.0)
     .wrap(FlexWrap::Wrap)
     .align_items(AlignItems::Center);
 
     let mut insert_row = lipos::row![
-        Text::new("Chèn vào .demen:")
+        Text::new("Chèn:")
             .font_size(12.5)
             .font_weight(FontWeight::SemiBold),
     ]
-    .gap(6.0)
+    .gap(5.0)
     .wrap(FlexWrap::Wrap)
     .align_items(AlignItems::Center);
 
     for kind in InsertBlockKind::ALL {
         let st = state.clone();
-        insert_row = insert_row.child(Button::new(kind.label()).on_clicked(move || {
-            st.insert_block(kind);
-        }));
+        insert_row = insert_row.child(
+            Button::new(kind.label())
+                .font_size(12.5)
+                .on_clicked(move || st.insert_block(kind)),
+        );
     }
 
     FlexBox::column()
@@ -91,7 +91,7 @@ pub fn view(state: &UiState) -> impl IntoNode {
         .hug()
         .padding(8.0)
         .gap(6.0)
-        .child(row1)
+        .child(primary_row)
         .child(Divider::horizontal())
         .child(insert_row)
 }

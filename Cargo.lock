@@ -1088,7 +1088,7 @@ checksum = "edf234dd1594d6dd434a8fb8cada51ddbbc593e40e4a01556a0b31c62da2775b"
 
 [[package]]
 name = "dw-doc"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "docx-rs",
  "quick-xml 0.38.4",
@@ -1109,7 +1109,7 @@ dependencies = [
 
 [[package]]
 name = "dw-ui"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "dw-doc",
  "lipos",

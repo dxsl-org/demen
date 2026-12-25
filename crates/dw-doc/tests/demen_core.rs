@@ -403,8 +403,9 @@ fn dual_mode_storage_round_trips_and_rejects_zip_slip() {
 #[test]
 fn structural_office_edits_preserve_document_and_recalculate() {
     use dw_doc::{
-        add_sheet_column, add_sheet_row, delete_block, delete_sheet_row, insert_block_after,
-        move_block, replace_block_source, update_frontmatter_title,
+        add_sheet_column, add_sheet_row, delete_block, delete_sheet_column, delete_sheet_row,
+        insert_block_after, move_block, replace_block_source, set_sheet_column_format,
+        update_frontmatter_title,
     };
 
     let base = r#"---
@@ -458,4 +459,17 @@ title: "Bản nháp"
 
     let deleted = delete_block(&replaced, 1).expect("delete block");
     assert!(!deleted.contains("## Tóm tắt cập nhật"));
+
+    // 4. Column formatting + delete_sheet_column
+    let formatted = set_sheet_column_format(&after_del_row, "bang", 1, Some("vnd"))
+        .expect("format col B as vnd");
+    let eval_vnd = parse_and_evaluate(&formatted).expect("eval vnd");
+    assert_eq!(eval_vnd.sheet("bang").expect("sheet").rows[0][1].formatted, "100 ₫");
+
+    let cleared = set_sheet_column_format(&formatted, "bang", 1, None).expect("clear format");
+    assert!(!cleared.contains("format=\""));
+
+    let del_col = delete_sheet_column(&cleared, "bang", 2).expect("delete col 2");
+    let eval_del_col = parse_and_evaluate(&del_col).expect("eval del col");
+    assert_eq!(eval_del_col.sheet("bang").expect("sheet").headers.len(), 2);
 }

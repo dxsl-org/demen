@@ -1,5 +1,5 @@
-//! Root layout for Demen Office: DropArea, MenuBar, multi-tab bar, toolbar, drawers,
-//! outline + editor Splitter, toast bar, and bottom status bar.
+//! Root layout for Demen Office: DropArea, MenuBar, multi-tab bar, toolbar, Search/Replace bar,
+//! drawers, outline + editor Splitter, toast banner, and bottom status bar.
 
 use dw_doc::StorageMode;
 use lipos::prelude::*;
@@ -19,27 +19,8 @@ pub mod toolbar;
 
 /// Builds the top-level Demen Office desktop view.
 pub fn root_view(state: &UiState) -> impl IntoNode {
-    let is_doc = state.doc_view_mode.map(|m| *m == DocViewMode::Document);
-    let is_split = state.doc_view_mode.map(|m| *m == DocViewMode::Split);
-    let is_source = state.doc_view_mode.map(|m| *m == DocViewMode::Source);
-    let is_slides = state.doc_view_mode.map(|m| *m == DocViewMode::Slides);
-
-    let main_pane = FlexBox::column()
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .flex_child(
-            FlexBox::column()
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .child(When::new(is_doc, document::doc_pane(state)))
-                .child(When::new(is_split, document::split_pane(state)))
-                .child(When::new(is_source, document::source_pane(state)))
-                .child(When::new(is_slides, slides::view(state))),
-            1.0,
-        );
-
-    let with_outline = Splitter::new(outline::view(state), document_area(state, false))
-        .ratio(0.20)
+    let with_outline = Splitter::new(outline::view(state), document_area(state))
+        .ratio(0.19)
         .minimum(180.0, 480.0);
 
     let workspace = FlexBox::column()
@@ -54,7 +35,7 @@ pub fn root_view(state: &UiState) -> impl IntoNode {
         ))
         .child(When::new(
             state.show_outline.map(|on| !*on),
-            main_pane,
+            document_area(state),
         ));
 
     let s_drop = state.clone();
@@ -67,6 +48,7 @@ pub fn root_view(state: &UiState) -> impl IntoNode {
         .child(Divider::horizontal())
         .child(toolbar::view(state))
         .child(Divider::horizontal())
+        .child(search_bar_view(state))
         .child(recent_templates_drawer(state))
         .child(interop_drawer(state))
         .child(diag_banner(state))
@@ -80,7 +62,7 @@ pub fn root_view(state: &UiState) -> impl IntoNode {
     })
 }
 
-fn document_area(state: &UiState, _full: bool) -> impl IntoNode {
+fn document_area(state: &UiState) -> impl IntoNode {
     let is_doc = state.doc_view_mode.map(|m| *m == DocViewMode::Document);
     let is_split = state.doc_view_mode.map(|m| *m == DocViewMode::Split);
     let is_source = state.doc_view_mode.map(|m| *m == DocViewMode::Source);
@@ -99,6 +81,47 @@ fn document_area(state: &UiState, _full: bool) -> impl IntoNode {
                 .child(When::new(is_slides, slides::view(state))),
             1.0,
         )
+}
+
+fn search_bar_view(state: &UiState) -> impl IntoNode {
+    let s_edit = state.clone();
+    let s_sub = state.clone();
+    let s_rep_one = state.clone();
+    let s_rep_all = state.clone();
+    let s_close = state.clone();
+
+    When::new(
+        &state.show_search_bar,
+        Card::new(
+            lipos::row![
+                Text::new("Tìm:").font_size(12.5).font_weight(FontWeight::SemiBold),
+                TextEdit::new(&state.search_query)
+                    .focus_handle(&state.search_focus)
+                    .placeholder("Từ khóa trong tài liệu…")
+                    .width(Length::Fixed(220.0))
+                    .on_edited(move |_| s_edit.update_search_matches()),
+                Text::new(state.search_match_count.map(|c| format!("{c} khớp"))).font_size(12.0),
+                Text::new("Thay bằng:").font_size(12.5),
+                TextEdit::new(&state.replace_query)
+                    .placeholder("Nội dung thay thế…")
+                    .width(Length::Fixed(200.0))
+                    .on_submitted(move |_| s_sub.replace_next()),
+                Button::new("Thay 1")
+                    .font_size(12.5)
+                    .on_clicked(move || s_rep_one.replace_next()),
+                Button::new("Thay tất cả")
+                    .font_size(12.5)
+                    .on_clicked(move || s_rep_all.replace_all()),
+                Button::new("Đóng")
+                    .font_size(12.5)
+                    .on_clicked(move || s_close.show_search_bar.set(false)),
+            ]
+            .gap(8.0)
+            .wrap(FlexWrap::Wrap)
+            .align_items(AlignItems::Center),
+        )
+        .padding(8.0),
+    )
 }
 
 fn recent_templates_drawer(state: &UiState) -> impl IntoNode {
@@ -163,7 +186,8 @@ fn recent_templates_drawer(state: &UiState) -> impl IntoNode {
                         ))
                         .child(
                             lipos::row![
-                                Button::new("Đóng").on_clicked(move || s_close.show_recent_drawer.set(false)),
+                                Button::new("Đóng")
+                                    .on_clicked(move || s_close.show_recent_drawer.set(false)),
                             ]
                             .gap(8.0),
                         ),
@@ -212,7 +236,7 @@ fn interop_drawer(state: &UiState) -> impl IntoNode {
                 .multiline(true)
                 .width(Length::Fill)
                 .height(Length::Fill)
-                .placeholder("Bấm nút Chép TSV trên bảng tính bất kỳ để trích xuất…"),
+                .placeholder("Bấm nút 📋 Chép Excel trên bảng tính để chép ngay vào Clipboard…"),
             1.0,
         ));
 
@@ -278,18 +302,20 @@ fn status_bar(state: &UiState) -> impl IntoNode {
             let star = if *dirty { " *" } else { "" };
             match path {
                 Some(p) => format!("{title}{star} ({p})"),
-                None => format!("{title}{star} (Chưa lưu — hỗ trợ kéo-thả tệp .demen/.xlsx/.docx/.pptx)"),
+                None => format!("{title}{star} (Chưa lưu)"),
             }
         });
 
     let storage_badge = state.doc_storage_mode.map(|mode| match mode {
-        StorageMode::PlainText => "Định dạng: .demen (UTF-8 thuần)".to_owned(),
-        StorageMode::CompressedZip => "Định dạng: .demen (ZIP nén)".to_owned(),
+        StorageMode::PlainText => ".demen (UTF-8)".to_owned(),
+        StorageMode::CompressedZip => ".demen (ZIP nén)".to_owned(),
     });
+
+    let design_badge = state.appearance.map(|a| format!("Giao diện: {}", a.label()));
 
     let diag_badge = state.doc_diagnostics.map(|m| {
         if m.is_empty() {
-            "✓ Công thức hợp lệ".to_owned()
+            "✓ Hợp lệ".to_owned()
         } else {
             format!("⚠ {} cảnh báo", m.len())
         }
@@ -299,6 +325,7 @@ fn status_bar(state: &UiState) -> impl IntoNode {
         Text::new(file_info).font_size(12.0),
         Text::new(storage_badge).font_size(12.0),
         Text::new(&state.doc_stats_line).font_size(12.0),
+        Text::new(design_badge).font_size(12.0),
         Text::new(diag_badge)
             .font_size(12.0)
             .font_weight(FontWeight::SemiBold),

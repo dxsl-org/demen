@@ -3,8 +3,9 @@
 use dw_doc::{DemenExportFormat, StoragePolicy};
 use lipos::widgets::{Menu, MenuBar, MenuItem};
 
-use crate::templates::{DocTemplate, InsertBlockKind};
 use crate::state::{DocViewMode, UiState};
+use crate::templates::{DocTemplate, InsertBlockKind};
+use crate::theme::AppearancePreset;
 
 pub fn view(state: &UiState) -> MenuBar {
     let file_menu = build_file_menu(state);
@@ -45,6 +46,8 @@ fn build_file_menu(state: &UiState) -> Menu {
     let s_close = state.clone();
     let s_undo = state.clone();
     let s_redo = state.clone();
+    let s_find = state.clone();
+    let s_edit_blk = state.clone();
     let s_interop = state.clone();
 
     Menu::new("&Tệp")
@@ -91,7 +94,17 @@ fn build_file_menu(state: &UiState) -> Menu {
                 .on_activated(move || s_redo.redo()),
         )
         .item(
-            MenuItem::new("Dán / Chép Excel · Word…")
+            MenuItem::new("Tìm & Thay thế…")
+                .shortcut("Ctrl+F")
+                .on_activated(move || s_find.open_search_bar()),
+        )
+        .item(
+            MenuItem::new("Sửa khối đang chọn")
+                .shortcut("Ctrl+E")
+                .on_activated(move || s_edit_blk.edit_selected_block()),
+        )
+        .item(
+            MenuItem::new("Bảng dán/chép Excel · Word…")
                 .shortcut("Ctrl+Shift+V")
                 .on_activated(move || s_interop.show_interop_drawer.update(|v| *v = !*v)),
         )
@@ -124,11 +137,20 @@ fn build_view_menu(state: &UiState) -> Menu {
     let s_slides = state.clone();
     let s_outline = state.clone();
     let s_recent = state.clone();
-    let s_theme = state.clone();
+
+    let mut design_sub = Menu::new("Giao diện (Design)");
+    for preset in AppearancePreset::ALL {
+        let st = state.clone();
+        design_sub = design_sub.item(
+            MenuItem::new(preset.label())
+                .checked(state.appearance.map(move |cur| *cur == preset))
+                .on_activated(move || st.set_appearance(preset)),
+        );
+    }
 
     Menu::new("&Xem")
         .item(
-            MenuItem::new("Chế độ Tài liệu (Văn bản + Lưới bảng)")
+            MenuItem::new("Chế độ Tài liệu (Trang biên tập + Bảng lưới)")
                 .shortcut("Ctrl+1")
                 .checked(state.doc_view_mode.map(|m| *m == DocViewMode::Document))
                 .on_activated(move || s_doc.doc_view_mode.set(DocViewMode::Document)),
@@ -163,10 +185,7 @@ fn build_view_menu(state: &UiState) -> Menu {
                 .checked(state.show_recent_drawer.map(|b| *b))
                 .on_activated(move || s_recent.show_recent_drawer.update(|v| *v = !*v)),
         )
-        .item(
-            MenuItem::new("Đổi giao diện (Hệ thống / Sáng / Tối)")
-                .on_activated(move || s_theme.cycle_theme_mode()),
-        )
+        .submenu(design_sub)
 }
 
 fn build_storage_menu(state: &UiState) -> Menu {

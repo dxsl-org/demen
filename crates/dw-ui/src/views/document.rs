@@ -1,44 +1,166 @@
-//! Document-first living `.demen` editor, interactive Lipos `Grid` spreadsheets,
-//! contextual `fx` formula bar, inline block editor, Split view, and Source view.
+//! Editorial centered `.demen` page canvas: rich `Markdown` prose, clutter-free
+//! `TouchArea` block selection & double-click inline editing, aligned `Grid` sheets with
+//! Excel `fx` Enter-advance & 1-click column formatting, plus Split and Source modes.
 
 use dw_doc::calc::col_to_letters;
 use lipos::prelude::*;
 use lipos::widgets::{
-    Button, Card, Divider, FlexBox, Fit, Grid, Image, ScrollArea, Splitter, Text, TextEdit, When,
+    Button, Card, Decoration, Divider, FlexBox, Fit, Grid, Image, Justify, Markdown, ScrollArea,
+    Splitter, Text, TextEdit, TouchArea, When,
 };
 
 use crate::state::{DocViewMode, UiDocBlock, UiState};
 use crate::templates::InsertBlockKind;
 
 pub fn doc_pane(state: &UiState) -> impl IntoNode {
-    let s_apply_cell = state.clone();
-    let s_close_cell = state.clone();
-    let s_apply_blk = state.clone();
-    let s_close_blk = state.clone();
+    let formula_bar = formula_bar_view(state);
+    let block_editor = inline_block_editor_view(state);
+    let selection_bar = selected_block_bar_view(state);
 
-    let formula_bar = When::new(
-        state.doc_editing_cell.map(|c| c.is_some()),
-        Card::new(
-            lipos::row![
-                Text::new("fx").font_weight(FontWeight::Bold),
-                Text::new(state.doc_editing_cell.map(|c| {
-                    c.as_ref().map(|x| x.coord_label.clone()).unwrap_or_default()
-                }))
-                .font_weight(FontWeight::SemiBold),
-                TextEdit::new(&state.doc_cell_formula)
-                    .placeholder("Giá trị hoặc công thức (=SUM(B2:B3))")
-                    .width(Length::Fixed(320.0)),
-                Button::new("Áp dụng").on_clicked(move || s_apply_cell.apply_cell_edit()),
-                Button::new("Huỷ").on_clicked(move || s_close_cell.doc_editing_cell.set(None)),
-            ]
-            .gap(8.0)
-            .wrap(FlexWrap::Wrap)
-            .align_items(AlignItems::Center),
-        )
-        .padding(8.0),
+    let s_blocks = state.clone();
+    let block_list = FlexBox::column()
+        .width(Length::Fill)
+        .hug()
+        .gap(12.0)
+        .repeat(&state.doc_blocks, move |block: Signal<UiDocBlock>, _| {
+            doc_block_item(s_blocks.clone(), block)
+        })
+        .child(Divider::horizontal())
+        .child(quick_append_strip(state));
+
+    let page_bg = state
+        .appearance
+        .zip(&state.system_palette)
+        .map(|(preset, sys)| Paint::Solid(preset.page_surface(*sys)));
+    let page_border = state
+        .appearance
+        .zip(&state.system_palette)
+        .map(|(preset, sys)| preset.subtle_border(*sys));
+    let shadow_color = state
+        .appearance
+        .zip(&state.system_palette)
+        .map(|(preset, sys)| {
+            if preset.is_dark(*sys) {
+                Color::rgba(0, 0, 0, 120)
+            } else {
+                Color::rgba(0x16, 0x17, 0x1A, 18)
+            }
+        });
+
+    let centered_page = Decoration::new(block_list)
+        .background(page_bg)
+        .border_width(1.0)
+        .border_color(page_border)
+        .border_radius(10.0)
+        .padding(28.0)
+        .drop_shadow_color(shadow_color)
+        .drop_shadow_blur(16.0)
+        .drop_shadow_offset_y(4.0);
+
+    let sheet_scroll = ScrollArea::new(
+        FlexBox::row()
+            .width(Length::Fill)
+            .hug()
+            .justify(Justify::Center)
+            .padding(20.0)
+            .item(FlexItem::grow(centered_page, 1.0).max_size(900.0)),
     );
 
-    let block_editor = When::new(
+    FlexBox::column()
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .child(formula_bar)
+        .child(block_editor)
+        .child(selection_bar)
+        .item(FlexItem::grow(sheet_scroll, 1.0))
+}
+
+fn formula_bar_view(state: &UiState) -> impl IntoNode {
+    let s_submit = state.clone();
+    let s_apply = state.clone();
+    let s_close = state.clone();
+    let s_fmt_auto = state.clone();
+    let s_fmt_vnd = state.clone();
+    let s_fmt_usd = state.clone();
+    let s_fmt_pct = state.clone();
+    let s_fmt_int = state.clone();
+    let s_fmt_num = state.clone();
+    let s_del_col = state.clone();
+
+    let fmt_buttons = lipos::row![
+        Text::new(state.doc_editing_cell.map(|c| {
+            c.as_ref()
+                .map(|x| format!("Cột {}:", x.col_letter))
+                .unwrap_or_default()
+        }))
+        .font_size(12.0),
+        format_pill("Tự động", None, s_fmt_auto),
+        format_pill("VND ₫", Some("vnd"), s_fmt_vnd),
+        format_pill("USD $", Some("usd"), s_fmt_usd),
+        format_pill("%", Some("pct1"), s_fmt_pct),
+        format_pill("Nguyên", Some("int"), s_fmt_int),
+        format_pill("0,00", Some("num2"), s_fmt_num),
+        Button::new("- Xóa cột")
+            .font_size(12.0)
+            .on_clicked(move || {
+                if let Some(target) = s_del_col.doc_editing_cell.get().clone() {
+                    s_del_col.delete_column(&target.sheet_id, target.col);
+                }
+            }),
+    ]
+    .gap(5.0)
+    .wrap(FlexWrap::Wrap)
+    .align_items(AlignItems::Center);
+
+    When::new(
+        state.doc_editing_cell.map(|c| c.is_some()),
+        Card::new(
+            FlexBox::column()
+                .width(Length::Fill)
+                .hug()
+                .gap(6.0)
+                .child(
+                    lipos::row![
+                        Text::new("fx").font_weight(FontWeight::Bold),
+                        Text::new(state.doc_editing_cell.map(|c| {
+                            c.as_ref().map(|x| x.coord_label.clone()).unwrap_or_default()
+                        }))
+                        .font_size(12.5)
+                        .font_weight(FontWeight::SemiBold),
+                        TextEdit::new(&state.doc_cell_formula)
+                            .focus_handle(&state.formula_focus)
+                            .placeholder("Giá trị hoặc công thức (=SUM(B2:B3)) · Enter để lưu & xuống dòng")
+                            .width(Length::Fixed(340.0))
+                            .on_submitted(move |_| s_submit.apply_cell_edit_and_advance()),
+                        Button::new("Áp dụng ↵")
+                            .on_clicked(move || s_apply.apply_cell_edit_and_advance()),
+                        Button::new("Huỷ")
+                            .on_clicked(move || s_close.doc_editing_cell.set(None)),
+                    ]
+                    .gap(8.0)
+                    .wrap(FlexWrap::Wrap)
+                    .align_items(AlignItems::Center),
+                )
+                .child(fmt_buttons),
+        )
+        .padding(8.0),
+    )
+}
+
+fn format_pill(label: &'static str, spec: Option<&'static str>, st: UiState) -> impl IntoNode {
+    Button::new(label).font_size(12.0).on_clicked(move || {
+        if let Some(target) = st.doc_editing_cell.get().clone() {
+            st.set_column_format(&target.sheet_id, target.col, spec);
+        }
+    })
+}
+
+fn inline_block_editor_view(state: &UiState) -> impl IntoNode {
+    let s_sub = state.clone();
+    let s_apply = state.clone();
+    let s_close = state.clone();
+
+    When::new(
         state.doc_editing_block.map(|b| b.is_some()),
         Card::new(
             FlexBox::column()
@@ -48,46 +170,90 @@ pub fn doc_pane(state: &UiState) -> impl IntoNode {
                 .child(
                     Text::new(state.doc_editing_block.map(|b| {
                         b.as_ref()
-                            .map(|x| format!("Sửa khối: {}", x.label))
+                            .map(|x| format!("✎ Đang sửa: {}  (Ctrl+Enter để lưu)", x.label))
                             .unwrap_or_default()
                     }))
+                    .font_size(13.0)
                     .font_weight(FontWeight::SemiBold),
                 )
                 .child(
                     TextEdit::new(&state.doc_block_draft)
+                        .focus_handle(&state.block_editor_focus)
                         .multiline(true)
                         .width(Length::Fill)
-                        .height(Length::Fixed(110.0)),
+                        .height(Length::Fixed(116.0))
+                        .on_submitted(move |_| s_sub.apply_block_edit()),
                 )
                 .child(
                     lipos::row![
-                        Button::new("Lưu khối").on_clicked(move || s_apply_blk.apply_block_edit()),
-                        Button::new("Huỷ").on_clicked(move || s_close_blk.cancel_block_edit()),
+                        Button::new("Lưu khối").on_clicked(move || s_apply.apply_block_edit()),
+                        Button::new("Huỷ").on_clicked(move || s_close.cancel_block_edit()),
                     ]
                     .gap(8.0),
                 ),
         )
         .padding(8.0),
-    );
+    )
+}
 
-    let s_blocks = state.clone();
-    let block_list = FlexBox::column()
-        .width(Length::Fill)
-        .hug()
-        .gap(10.0)
-        .padding(14.0)
-        .repeat(&state.doc_blocks, move |block: Signal<UiDocBlock>, _| {
-            doc_block_card(s_blocks.clone(), block)
-        })
-        .child(Divider::horizontal())
-        .child(quick_append_strip(state));
+fn selected_block_bar_view(state: &UiState) -> impl IntoNode {
+    let s_edit = state.clone();
+    let s_up = state.clone();
+    let s_dn = state.clone();
+    let s_del = state.clone();
+    let s_clear = state.clone();
 
-    FlexBox::column()
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .child(formula_bar)
-        .child(block_editor)
-        .item(FlexItem::grow(ScrollArea::new(block_list), 1.0))
+    let visible = state
+        .doc_selected_block
+        .zip(&state.doc_editing_block)
+        .map(|(sel, edit)| sel.is_some() && edit.is_none());
+
+    When::new(
+        visible,
+        Card::new(
+            lipos::row![
+                Text::new(state.doc_selected_block.map(|sel| {
+                    match sel {
+                        Some(idx) => format!("Khối đang chọn #{} (nhấp đúp để sửa nhanh)", idx + 1),
+                        None => String::new(),
+                    }
+                }))
+                .font_size(12.5)
+                .font_weight(FontWeight::SemiBold),
+                Button::new("✎ Sửa")
+                    .font_size(12.5)
+                    .on_clicked(move || s_edit.edit_selected_block()),
+                Button::new("↑ Lên")
+                    .font_size(12.5)
+                    .on_clicked(move || {
+                        if let Some(idx) = *s_up.doc_selected_block.get() {
+                            s_up.move_block_by(idx, -1);
+                        }
+                    }),
+                Button::new("↓ Xuống")
+                    .font_size(12.5)
+                    .on_clicked(move || {
+                        if let Some(idx) = *s_dn.doc_selected_block.get() {
+                            s_dn.move_block_by(idx, 1);
+                        }
+                    }),
+                Button::new("× Xóa khối")
+                    .font_size(12.5)
+                    .on_clicked(move || {
+                        if let Some(idx) = *s_del.doc_selected_block.get() {
+                            s_del.delete_block_at(idx);
+                        }
+                    }),
+                Button::new("Bỏ chọn")
+                    .font_size(12.5)
+                    .on_clicked(move || s_clear.select_block(None)),
+            ]
+            .gap(6.0)
+            .wrap(FlexWrap::Wrap)
+            .align_items(AlignItems::Center),
+        )
+        .padding(6.0),
+    )
 }
 
 pub fn source_pane(state: &UiState) -> impl IntoNode {
@@ -109,7 +275,7 @@ pub fn source_pane(state: &UiState) -> impl IntoNode {
 pub fn split_pane(state: &UiState) -> impl IntoNode {
     let splitter = Splitter::new(source_pane(state), doc_pane(state))
         .ratio(0.42)
-        .minimum(260.0, 340.0);
+        .minimum(260.0, 360.0);
 
     FlexBox::column()
         .width(Length::Fill)
@@ -126,8 +292,8 @@ fn quick_append_strip(state: &UiState) -> impl IntoNode {
         InsertBlockKind::Slide,
     ];
     let mut row = lipos::row![
-        Text::new("Thêm tiếp vào cuối tài liệu:")
-            .font_size(12.5)
+        Text::new("Thêm vào cuối trang:")
+            .font_size(12.0)
             .font_weight(FontWeight::SemiBold),
     ]
     .gap(6.0)
@@ -136,35 +302,70 @@ fn quick_append_strip(state: &UiState) -> impl IntoNode {
 
     for kind in quick {
         let st = state.clone();
-        row = row.child(Button::new(kind.label()).on_clicked(move || st.insert_block(kind)));
+        row = row.child(
+            Button::new(kind.label())
+                .font_size(12.0)
+                .on_clicked(move || st.insert_block(kind)),
+        );
     }
     row
 }
 
-fn block_actions_row(
-    state: UiState,
+fn selectable_block(
+    state: &UiState,
     block_index: usize,
     edit_label: String,
     raw_source: String,
+    inner: impl IntoNode,
 ) -> impl IntoNode {
-    let s_edit = state.clone();
-    let s_up = state.clone();
-    let s_dn = state.clone();
-    let s_del = state;
+    let hovered = Signal::new(false);
+    let bg_sig = state
+        .doc_selected_block
+        .zip(&hovered)
+        .zip(&state.appearance)
+        .zip(&state.system_palette)
+        .map(move |(((sel, hov), preset), sys)| {
+            if *sel == Some(block_index) {
+                Paint::Solid(preset.selection_tint(*sys))
+            } else if *hov {
+                Paint::Solid(preset.hover_tint(*sys))
+            } else {
+                Paint::Solid(Color::TRANSPARENT)
+            }
+        });
 
-    lipos::row![
-        Button::new("Sửa").on_clicked(move || {
-            s_edit.start_block_edit(block_index, edit_label.clone(), raw_source.clone());
-        }),
-        Button::new("↑").on_clicked(move || s_up.move_block_by(block_index, -1)),
-        Button::new("↓").on_clicked(move || s_dn.move_block_by(block_index, 1)),
-        Button::new("×").on_clicked(move || s_del.delete_block_at(block_index)),
-    ]
-    .gap(4.0)
-    .align_items(AlignItems::Center)
+    let border_w = state
+        .doc_selected_block
+        .map(move |sel| if *sel == Some(block_index) { 1.5 } else { 0.0 });
+    let border_c = state
+        .appearance
+        .zip(&state.system_palette)
+        .map(|(preset, sys)| preset.accent_color(*sys));
+
+    let frame = Decoration::new(inner)
+        .background(bg_sig)
+        .border_width(border_w)
+        .border_color(border_c)
+        .border_radius(6.0)
+        .padding(8.0);
+
+    let s_tap = state.clone();
+    let s_dbl = state.clone();
+    let lbl = edit_label;
+    let raw = raw_source;
+
+    FlexBox::column().width(Length::Fill).hug().child(
+        TouchArea::new(frame)
+            .has_hover(hovered)
+            .mouse_cursor(CursorIcon::Pointer)
+            .on_tapped(move || s_tap.select_block(Some(block_index)))
+            .on_double_tapped(move || {
+                s_dbl.start_block_edit(block_index, lbl.clone(), raw.clone());
+            }),
+    )
 }
 
-fn doc_block_card(state: UiState, block: Signal<UiDocBlock>) -> impl IntoNode {
+fn doc_block_item(state: UiState, block: Signal<UiDocBlock>) -> impl IntoNode {
     match block.get().clone() {
         UiDocBlock::Heading {
             block_index,
@@ -174,58 +375,47 @@ fn doc_block_card(state: UiState, block: Signal<UiDocBlock>) -> impl IntoNode {
             slide_marker,
         } => {
             let size = match level {
-                1 => 24.0,
-                2 => 19.5,
-                3 => 16.5,
+                1 => 27.0,
+                2 => 20.5,
+                3 => 17.0,
                 _ => 15.0,
             };
-            let label = if slide_marker {
-                format!("{text}  [Slide]")
+            let display = if slide_marker {
+                format!("{text}  · [Slide]")
             } else {
                 text
             };
-            FlexBox::column()
-                .width(Length::Fill)
-                .hug()
-                .gap(4.0)
-                .child(
-                    lipos::row![
-                        Text::new(label)
-                            .font_size(size)
-                            .font_weight(FontWeight::SemiBold)
-                            .wrap(TextWrap::WordWrap),
-                        block_actions_row(
-                            state,
-                            block_index,
-                            format!("Tiêu đề H{level}"),
-                            raw_source,
-                        ),
-                    ]
-                    .gap(8.0)
-                    .wrap(FlexWrap::Wrap)
-                    .align_items(AlignItems::Center),
-                )
+            let content = FlexBox::column().width(Length::Fill).hug().child(
+                Text::new(display)
+                    .font_size(size)
+                    .font_weight(FontWeight::SemiBold)
+                    .wrap(TextWrap::WordWrap),
+            );
+            FlexBox::column().width(Length::Fill).hug().child(selectable_block(
+                &state,
+                block_index,
+                format!("Tiêu đề H{level}"),
+                raw_source,
+                content,
+            ))
         }
         UiDocBlock::Paragraph {
             block_index,
             raw_source,
             text,
-        } => FlexBox::column().width(Length::Fill).hug().child(
-            Card::new(
-                FlexBox::column()
-                    .width(Length::Fill)
-                    .hug()
-                    .gap(6.0)
-                    .child(Text::new(text).font_size(14.5).wrap(TextWrap::WordWrap))
-                    .child(block_actions_row(
-                        state,
-                        block_index,
-                        "Đoạn văn bản".to_owned(),
-                        raw_source,
-                    )),
-            )
-            .padding(10.0),
-        ),
+        } => {
+            let content = FlexBox::column()
+                .width(Length::Fill)
+                .hug()
+                .child(Markdown::new(text));
+            FlexBox::column().width(Length::Fill).hug().child(selectable_block(
+                &state,
+                block_index,
+                "Đoạn văn bản".to_owned(),
+                raw_source,
+                content,
+            ))
+        }
         UiDocBlock::Sheet {
             block_index,
             raw_source,
@@ -244,46 +434,39 @@ fn doc_block_card(state: UiState, block: Signal<UiDocBlock>) -> impl IntoNode {
             width,
             height,
             error,
-        } => visual_card(
-            state,
-            block_index,
-            raw_source,
-            id,
-            kind,
-            title,
-            bitmap,
-            width,
-            height,
-            error,
-        ),
+        } => {
+            let content = visual_content(&id, &kind, title, bitmap, width, height, error);
+            FlexBox::column().width(Length::Fill).hug().child(selectable_block(
+                &state,
+                block_index,
+                id,
+                raw_source,
+                content,
+            ))
+        }
         UiDocBlock::Code {
             block_index,
             raw_source,
             lang,
             body,
-        } => FlexBox::column().width(Length::Fill).hug().child(
-            Card::new(
+        } => {
+            let content = Card::new(
                 FlexBox::column()
                     .width(Length::Fill)
                     .hug()
-                    .gap(6.0)
-                    .child(
-                        lipos::row![
-                            Text::new(lang).font_size(11.5).font_weight(FontWeight::SemiBold),
-                            block_actions_row(
-                                state,
-                                block_index,
-                                "Khối mã".to_owned(),
-                                raw_source,
-                            ),
-                        ]
-                        .gap(8.0)
-                        .align_items(AlignItems::Center),
-                    )
+                    .gap(4.0)
+                    .child(Text::new(lang.clone()).font_size(11.5).font_weight(FontWeight::SemiBold))
                     .child(Text::new(body).font_size(12.5).wrap(TextWrap::WordWrap)),
             )
-            .padding(8.0),
-        ),
+            .padding(10.0);
+            FlexBox::column().width(Length::Fill).hug().child(selectable_block(
+                &state,
+                block_index,
+                format!("Khối mã {lang}"),
+                raw_source,
+                content,
+            ))
+        }
         UiDocBlock::SlideRef {
             block_index,
             raw_source,
@@ -292,44 +475,75 @@ fn doc_block_card(state: UiState, block: Signal<UiDocBlock>) -> impl IntoNode {
             layout,
         } => {
             let st_play = state.clone();
-            FlexBox::column().width(Length::Fill).hug().child(
-                Card::new(
-                    lipos::row![
+            let card_bg = state
+                .appearance
+                .zip(&state.system_palette)
+                .map(|(p, s)| Paint::Solid(p.card_surface(*s)));
+            let card_border = state
+                .appearance
+                .zip(&state.system_palette)
+                .map(|(p, s)| p.subtle_border(*s));
+
+            let info_touch = TouchArea::new(
+                FlexBox::column()
+                    .width(Length::Fill)
+                    .hug()
+                    .child(
                         Text::new(format!("🎞 Slide #{}: {} ({layout})", slide_index + 1, title))
                             .font_weight(FontWeight::SemiBold)
                             .wrap(TextWrap::WordWrap),
-                        Button::new("▶ Trình chiếu").on_clicked(move || {
+                    ),
+            )
+            .mouse_cursor(CursorIcon::Pointer)
+            .on_tapped({
+                let s = state.clone();
+                move || s.select_block(Some(block_index))
+            })
+            .on_double_tapped(move || {
+                state.start_block_edit(
+                    block_index,
+                    format!("Slide #{}", slide_index + 1),
+                    raw_source.clone(),
+                );
+            });
+
+            FlexBox::column().width(Length::Fill).hug().child(
+                Decoration::new(
+                    FlexBox::row()
+                        .width(Length::Fill)
+                        .hug()
+                        .gap(10.0)
+                        .align_items(AlignItems::Center)
+                        .item(FlexItem::grow(info_touch, 1.0))
+                        .child(Button::new("▶ Trình chiếu").on_clicked(move || {
                             st_play.doc_active_slide.set(slide_index);
                             st_play.doc_view_mode.set(DocViewMode::Slides);
-                        }),
-                        block_actions_row(
-                            state,
-                            block_index,
-                            format!("Slide #{}", slide_index + 1),
-                            raw_source,
-                        ),
-                    ]
-                    .gap(8.0)
-                    .wrap(FlexWrap::Wrap)
-                    .align_items(AlignItems::Center),
+                        })),
                 )
-                .padding(8.0),
+                .background(card_bg)
+                .border_color(card_border)
+                .border_width(1.0)
+                .border_radius(8.0)
+                .padding(10.0),
             )
         }
         UiDocBlock::ThematicBreak {
             block_index,
             raw_source,
-        } => FlexBox::column()
-            .width(Length::Fill)
-            .hug()
-            .gap(4.0)
-            .child(Divider::horizontal())
-            .child(block_actions_row(
-                state,
+        } => {
+            let content = FlexBox::column()
+                .width(Length::Fill)
+                .hug()
+                .padding(6.0)
+                .child(Divider::horizontal());
+            FlexBox::column().width(Length::Fill).hug().child(selectable_block(
+                &state,
                 block_index,
                 "Đường phân cách".to_owned(),
                 raw_source,
-            )),
+                content,
+            ))
+        }
     }
 }
 
@@ -347,30 +561,59 @@ fn sheet_card(
         None => format!("📊 Bảng tính {sheet_id}"),
     };
 
+    let s_sel = state.clone();
     let s_add_row = state.clone();
     let s_add_col = state.clone();
     let s_del_row = state.clone();
-    let s_tsv = state.clone();
+    let s_del_col = state.clone();
+    let s_copy = state.clone();
+    let s_edit = state.clone();
     let sid_add_row = sheet_id.clone();
     let sid_add_col = sheet_id.clone();
     let sid_del_row = sheet_id.clone();
-    let sid_tsv = sheet_id.clone();
+    let sid_del_col = sheet_id.clone();
+    let sid_copy = sheet_id.clone();
+    let sid_edit = sheet_id.clone();
     let next_col_label = format!("Cột {}", headers.len() + 1);
 
     let bar = lipos::row![
-        Text::new(header_title).font_weight(FontWeight::SemiBold),
-        Button::new("+ Dòng").on_clicked(move || s_add_row.add_row(&sid_add_row)),
-        Button::new("+ Cột").on_clicked(move || s_add_col.add_column(&sid_add_col, &next_col_label)),
-        Button::new("- Dòng").on_clicked(move || s_del_row.delete_last_row(&sid_del_row)),
-        Button::new("Chép TSV").on_clicked(move || s_tsv.copy_sheet_tsv(sid_tsv.clone(), true)),
-        block_actions_row(
-            state.clone(),
-            block_index,
-            format!("Bảng {sheet_id}"),
-            raw_source,
-        ),
+        Button::new(header_title)
+            .font_weight(FontWeight::SemiBold)
+            .on_clicked(move || s_sel.select_block(Some(block_index))),
+        Button::new("+ Dòng")
+            .font_size(12.0)
+            .on_clicked(move || s_add_row.add_row(&sid_add_row)),
+        Button::new("+ Cột")
+            .font_size(12.0)
+            .on_clicked(move || s_add_col.add_column(&sid_add_col, &next_col_label)),
+        Button::new("- Dòng")
+            .font_size(12.0)
+            .on_clicked(move || s_del_row.delete_last_row(&sid_del_row)),
+        Button::new("- Cột")
+            .font_size(12.0)
+            .on_clicked(move || s_del_col.delete_selected_or_last_column(&sid_del_col)),
+        Button::new("📋 Chép Excel")
+            .font_size(12.0)
+            .on_clicked_cx(move |cx, _| {
+                if let Some(tsv) = s_copy.extract_sheet_tsv(&sid_copy, true) {
+                    cx.platform().set_clipboard_text(&tsv);
+                    s_copy.show_toast(
+                        format!("Đã sao chép `{sid_copy}` (TSV giữ công thức) vào Clipboard."),
+                        false,
+                    );
+                }
+            }),
+        Button::new("Mã bảng")
+            .font_size(12.0)
+            .on_clicked(move || {
+                s_edit.start_block_edit(
+                    block_index,
+                    format!("Bảng {sid_edit}"),
+                    raw_source.clone(),
+                );
+            }),
     ]
-    .gap(6.0)
+    .gap(5.0)
     .wrap(FlexWrap::Wrap)
     .align_items(AlignItems::Center);
 
@@ -380,7 +623,6 @@ fn sheet_card(
         .max(1);
 
     let mut grid = Grid::new().gap(4.0);
-    // Row 0: Excel-style column letters (#, A, B, C...)
     grid = grid.cell(
         0,
         0,
@@ -396,7 +638,6 @@ fn sheet_card(
         );
     }
 
-    // Row 1: Editable table headers
     grid = grid.cell(
         1,
         0,
@@ -420,12 +661,15 @@ fn sheet_card(
             1,
             col + 1,
             Button::new(label)
+                .font_size(13.0)
                 .font_weight(FontWeight::SemiBold)
-                .on_clicked(move || st.select_cell(sid_click.clone(), 1, col, raw_click.clone())),
+                .on_clicked(move || {
+                    st.select_block(Some(block_index));
+                    st.select_cell(sid_click.clone(), 1, col, raw_click.clone());
+                }),
         );
     }
 
-    // Rows 2..N: Data & formula cells
     for (r_idx, row) in rows.iter().enumerate() {
         let row_1based = r_idx + 2;
         grid = grid.cell(
@@ -464,12 +708,29 @@ fn sheet_card(
             grid = grid.cell(
                 row_1based,
                 cell.col + 1,
-                Button::new(label).on_clicked(move || {
+                Button::new(label).font_size(13.0).on_clicked(move || {
+                    st.select_block(Some(block_index));
                     st.select_cell(sid_click.clone(), c_row, c_col, raw_click.clone());
                 }),
             );
         }
     }
+
+    let card_bg = state
+        .appearance
+        .zip(&state.system_palette)
+        .map(|(p, s)| Paint::Solid(p.card_surface(*s)));
+    let card_border = state
+        .doc_selected_block
+        .zip(&state.appearance)
+        .zip(&state.system_palette)
+        .map(move |((sel, p), s)| {
+            if *sel == Some(block_index) {
+                p.accent_color(*s)
+            } else {
+                p.subtle_border(*s)
+            }
+        });
 
     let content = FlexBox::column()
         .width(Length::Fill)
@@ -479,26 +740,26 @@ fn sheet_card(
         .child(Divider::horizontal())
         .child(ScrollArea::new(grid).horizontal());
 
-    FlexBox::column()
-        .width(Length::Fill)
-        .hug()
-        .child(Card::new(content).padding(10.0))
+    FlexBox::column().width(Length::Fill).hug().child(
+        Decoration::new(content)
+            .background(card_bg)
+            .border_color(card_border)
+            .border_width(1.2)
+            .border_radius(8.0)
+            .padding(12.0),
+    )
 }
 
-#[allow(clippy::too_many_arguments)]
-fn visual_card(
-    state: UiState,
-    block_index: usize,
-    raw_source: String,
-    id: String,
-    kind: String,
+fn visual_content(
+    id: &str,
+    kind: &str,
     title: Option<String>,
     bitmap: Option<Bitmap>,
     width: f32,
     height: f32,
     error: Option<String>,
 ) -> FlexBox {
-    let header = match title {
+    let caption = match title {
         Some(t) => format!("{t}  ({kind} · {id})"),
         None => format!("{kind} · {id}"),
     };
@@ -506,17 +767,7 @@ fn visual_card(
         .width(Length::Fill)
         .hug()
         .gap(6.0)
-        .child(
-            lipos::row![
-                Text::new(header)
-                    .font_size(13.0)
-                    .font_weight(FontWeight::SemiBold),
-                block_actions_row(state, block_index, id, raw_source),
-            ]
-            .gap(8.0)
-            .wrap(FlexWrap::Wrap)
-            .align_items(AlignItems::Center),
-        );
+        .align_items(AlignItems::Center);
 
     if let Some(err) = error {
         inner = inner.child(Text::new(format!("Lỗi dựng hình: {err}")).wrap(TextWrap::WordWrap));
@@ -524,9 +775,9 @@ fn visual_card(
         let disp_h = if kind.starts_with("math:") {
             height.clamp(42.0, 160.0)
         } else {
-            height.clamp(180.0, 340.0)
+            height.clamp(190.0, 360.0)
         };
-        let disp_w = width.clamp(120.0, 640.0);
+        let disp_w = width.clamp(140.0, 680.0);
         inner = inner.child(
             Image::new(bitmap)
                 .fit(Fit::Contain)
@@ -535,8 +786,5 @@ fn visual_card(
         );
     }
 
-    FlexBox::column()
-        .width(Length::Fill)
-        .hug()
-        .child(Card::new(inner).padding(10.0))
+    inner.child(Text::new(caption).font_size(12.0))
 }

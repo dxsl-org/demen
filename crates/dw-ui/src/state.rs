@@ -1,4 +1,4 @@
-//! Reactive state, multi-tab workspace, undo/redo, and `.demen` office actions.
+//! Reactive state, multi-tab workspace, undo/redo, search/replace, and `.demen` office actions.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -7,11 +7,12 @@ use std::rc::Rc;
 
 use dw_doc::{
     DemenContainer, DemenExportFormat, StorageMode, StoragePolicy, add_sheet_column,
-    add_sheet_row, calc::col_to_letters, delete_block, delete_sheet_row, insert_block_after,
-    move_block, rasterize_svg_to_bgra, replace_block_source, update_frontmatter_title,
+    add_sheet_row, calc::col_to_letters, delete_block, delete_sheet_column, delete_sheet_row,
+    insert_block_after, move_block, rasterize_svg_to_bgra, replace_block_source,
+    set_sheet_column_format, update_frontmatter_title,
 };
 use lipos::model::{ModelRc, VecModel};
-use lipos::prelude::{Bitmap, Signal};
+use lipos::prelude::{Bitmap, FocusHandle, Signal};
 use lipos::theme::SystemPalette;
 
 use crate::document_engine::{
@@ -20,7 +21,7 @@ use crate::document_engine::{
 use crate::recent;
 use crate::runtime::{DialogBridge, UiMsg};
 use crate::templates::{DocTemplate, InsertBlockKind};
-use crate::theme::ThemeMode;
+use crate::theme::AppearancePreset;
 
 const MAX_UNDO: usize = 50;
 
@@ -46,7 +47,7 @@ impl DocViewMode {
             DocViewMode::Document => "Tài liệu",
             DocViewMode::Split => "Chia đôi",
             DocViewMode::Source => "Mã nguồn",
-            DocViewMode::Slides => "Trình chiếu 16:9",
+            DocViewMode::Slides => "Trình chiếu",
         }
     }
 }
@@ -128,6 +129,44 @@ pub enum UiDocBlock {
     },
 }
 
+impl UiDocBlock {
+    pub fn block_index(&self) -> usize {
+        match self {
+            UiDocBlock::Heading { block_index, .. }
+            | UiDocBlock::Paragraph { block_index, .. }
+            | UiDocBlock::Sheet { block_index, .. }
+            | UiDocBlock::Visual { block_index, .. }
+            | UiDocBlock::Code { block_index, .. }
+            | UiDocBlock::SlideRef { block_index, .. }
+            | UiDocBlock::ThematicBreak { block_index, .. } => *block_index,
+        }
+    }
+
+    pub fn raw_source(&self) -> &str {
+        match self {
+            UiDocBlock::Heading { raw_source, .. }
+            | UiDocBlock::Paragraph { raw_source, .. }
+            | UiDocBlock::Sheet { raw_source, .. }
+            | UiDocBlock::Visual { raw_source, .. }
+            | UiDocBlock::Code { raw_source, .. }
+            | UiDocBlock::SlideRef { raw_source, .. }
+            | UiDocBlock::ThematicBreak { raw_source, .. } => raw_source,
+        }
+    }
+
+    pub fn edit_label(&self) -> String {
+        match self {
+            UiDocBlock::Heading { level, .. } => format!("Tiêu đề H{level}"),
+            UiDocBlock::Paragraph { .. } => "Đoạn văn bản".to_owned(),
+            UiDocBlock::Sheet { id, .. } => format!("Bảng {id}"),
+            UiDocBlock::Visual { id, .. } => id.clone(),
+            UiDocBlock::Code { lang, .. } => format!("Khối mã {lang}"),
+            UiDocBlock::SlideRef { slide_index, .. } => format!("Slide #{}", slide_index + 1),
+            UiDocBlock::ThematicBreak { .. } => "Đường phân cách".to_owned(),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct UiSlideItem {
     pub index: usize,
@@ -145,6 +184,7 @@ pub struct ActiveCellEdit {
     pub sheet_id: String,
     pub row: usize,
     pub col: usize,
+    pub col_letter: String,
     pub coord_label: String,
 }
 
@@ -158,10 +198,15 @@ pub struct ActiveBlockEdit {
 #[derive(Clone)]
 pub struct UiState {
     pub bridge: Option<DialogBridge>,
-    pub theme_mode: Signal<ThemeMode>,
+    pub appearance: Signal<AppearancePreset>,
     pub system_palette: Signal<SystemPalette>,
     pub toast_message: Signal<String>,
     pub toast_is_error: Signal<bool>,
+
+    // Focus handles for instant keyboard ergonomics
+    pub formula_focus: FocusHandle,
+    pub block_editor_focus: FocusHandle,
+    pub search_focus: FocusHandle,
 
     // Multi-tab document state
     pub next_tab_id: Rc<RefCell<u64>>,
@@ -194,6 +239,10 @@ pub struct UiState {
     pub show_outline: Signal<bool>,
     pub show_recent_drawer: Signal<bool>,
     pub show_interop_drawer: Signal<bool>,
+    pub show_search_bar: Signal<bool>,
+    pub search_query: Signal<String>,
+    pub replace_query: Signal<String>,
+    pub search_match_count: Signal<usize>,
     pub recent_paths: Signal<ModelRc<String>>,
     pub doc_paste_input: Signal<String>,
     pub doc_copy_tsv_output: Signal<String>,
@@ -229,10 +278,14 @@ impl UiState {
 
         let state = Self {
             bridge,
-            theme_mode: Signal::new(ThemeMode::System),
+            appearance: Signal::new(AppearancePreset::LiposLight),
             system_palette: Signal::new(SystemPalette::Light),
             toast_message: Signal::new(String::new()),
             toast_is_error: Signal::new(false),
+
+            formula_focus: FocusHandle::new(),
+            block_editor_focus: FocusHandle::new(),
+            search_focus: FocusHandle::new(),
 
             next_tab_id: Rc::new(RefCell::new(2)),
             tabs: Rc::new(RefCell::new(vec![initial_tab])),
@@ -262,6 +315,10 @@ impl UiState {
             show_outline: Signal::new(true),
             show_recent_drawer: Signal::new(false),
             show_interop_drawer: Signal::new(false),
+            show_search_bar: Signal::new(false),
+            search_query: Signal::new(String::new()),
+            replace_query: Signal::new(String::new()),
+            search_match_count: Signal::new(0),
             recent_paths: Signal::new(ModelRc::new(VecModel::default())),
             doc_paste_input: Signal::new(String::new()),
             doc_copy_tsv_output: Signal::new(String::new()),
@@ -275,26 +332,24 @@ impl UiState {
         state
     }
 
-    pub fn active_palette(&self) -> SystemPalette {
-        match *self.theme_mode.get() {
-            ThemeMode::System => *self.system_palette.get(),
-            ThemeMode::Light => SystemPalette::Light,
-            ThemeMode::Dark => SystemPalette::Dark,
-        }
+    pub fn resolved_palette(&self) -> SystemPalette {
+        let sys = *self.system_palette.get();
+        self.appearance.get().palette(sys)
     }
 
     pub fn is_dark(&self) -> bool {
-        self.active_palette() == SystemPalette::Dark
+        let sys = *self.system_palette.get();
+        self.appearance.get().is_dark(sys)
     }
 
-    pub fn cycle_theme_mode(&self) {
-        let next = match *self.theme_mode.get() {
-            ThemeMode::System => ThemeMode::Light,
-            ThemeMode::Light => ThemeMode::Dark,
-            ThemeMode::Dark => ThemeMode::System,
-        };
-        self.theme_mode.set(next);
+    pub fn set_appearance(&self, preset: AppearancePreset) {
+        self.appearance.set(preset);
         self.refresh_render_only();
+    }
+
+    pub fn cycle_appearance(&self) {
+        let next = self.appearance.get().next();
+        self.set_appearance(next);
     }
 
     pub fn show_toast(&self, msg: impl Into<String>, is_error: bool) {
@@ -354,6 +409,7 @@ impl UiState {
         self.doc_cell_formula.set(String::new());
         self.doc_editing_block.set(None);
         self.doc_block_draft.set(String::new());
+        self.update_search_matches();
     }
 
     fn rebuild_tabs_model(&self) {
@@ -466,7 +522,6 @@ impl UiState {
     pub fn open_file_in_tab(&self, path: String) {
         self.sync_active_tab_from_signals();
 
-        // Check if already open
         let existing_id = self.tabs.borrow().iter().find_map(|t| {
             t.path.as_ref().and_then(|p| {
                 let same = if cfg!(windows) {
@@ -578,9 +633,6 @@ impl UiState {
     }
 
     pub fn handle_dropped_files(&self, paths: Vec<String>) {
-        if paths.is_empty() {
-            return;
-        }
         for path in paths {
             self.open_file_in_tab(path);
         }
@@ -616,6 +668,7 @@ impl UiState {
         self.doc_source.set(new_source);
         self.doc_dirty.set(true);
         self.refresh_render_only();
+        self.update_search_matches();
         self.sync_active_tab_from_signals();
         self.rebuild_tabs_model();
     }
@@ -648,6 +701,7 @@ impl UiState {
         }
         self.doc_dirty.set(true);
         self.refresh_render_only();
+        self.update_search_matches();
         self.sync_active_tab_from_signals();
         self.rebuild_tabs_model();
     }
@@ -675,6 +729,7 @@ impl UiState {
         self.doc_source.set(restored);
         self.doc_dirty.set(true);
         self.refresh_render_only();
+        self.update_search_matches();
         self.sync_active_tab_from_signals();
         self.rebuild_tabs_model();
     }
@@ -702,21 +757,79 @@ impl UiState {
         self.doc_source.set(restored);
         self.doc_dirty.set(true);
         self.refresh_render_only();
+        self.update_search_matches();
         self.sync_active_tab_from_signals();
         self.rebuild_tabs_model();
     }
 
-    // --- Interactive Sheet Grid & Cell Formula Editing ---
+    // --- Search & Replace ---
+
+    pub fn open_search_bar(&self) {
+        self.show_search_bar.set(true);
+        self.update_search_matches();
+        self.search_focus.focus();
+    }
+
+    pub fn update_search_matches(&self) {
+        let needle = self.search_query.get().clone();
+        if needle.is_empty() {
+            self.search_match_count.set(0);
+            return;
+        }
+        let haystack = self.doc_source.get().clone();
+        let count = count_case_insensitive(&haystack, &needle);
+        self.search_match_count.set(count);
+    }
+
+    pub fn replace_next(&self) {
+        let needle = self.search_query.get().clone();
+        if needle.is_empty() {
+            return;
+        }
+        let replacement = self.replace_query.get().clone();
+        let haystack = self.doc_source.get().clone();
+        let Some((start, end)) = find_next_case_insensitive(&haystack, &needle) else {
+            self.show_toast("Không tìm thấy chuỗi cần thay thế.", true);
+            return;
+        };
+        let mut updated = String::with_capacity(haystack.len() + replacement.len());
+        updated.push_str(&haystack[..start]);
+        updated.push_str(&replacement);
+        updated.push_str(&haystack[end..]);
+        self.commit_source_change(updated, true);
+    }
+
+    pub fn replace_all(&self) {
+        let needle = self.search_query.get().clone();
+        if needle.is_empty() {
+            return;
+        }
+        let replacement = self.replace_query.get().clone();
+        let haystack = self.doc_source.get().clone();
+        let (updated, count) = replace_all_case_insensitive(&haystack, &needle, &replacement);
+        if count == 0 {
+            self.show_toast("Không tìm thấy kết quả khớp.", true);
+            return;
+        }
+        self.commit_source_change(updated, true);
+        self.show_toast(format!("Đã thay thế {count} vị trí."), false);
+    }
+
+    // --- Interactive Sheet Grid, Formats & Cell Formula Editing ---
 
     pub fn select_cell(&self, sheet_id: String, row: usize, col: usize, raw: String) {
-        let coord_label = format!("{}!{}{}", sheet_id, col_to_letters(col), row);
+        let col_letter = col_to_letters(col);
+        let coord_label = format!("{sheet_id}!{col_letter}{row}");
+        self.doc_editing_block.set(None);
         self.doc_editing_cell.set(Some(ActiveCellEdit {
             sheet_id,
             row,
             col,
+            col_letter,
             coord_label,
         }));
         self.doc_cell_formula.set(raw);
+        self.formula_focus.focus();
     }
 
     pub fn apply_cell_edit(&self) {
@@ -740,10 +853,35 @@ impl UiState {
                 self.doc_source.set(updated);
                 self.doc_dirty.set(true);
                 self.apply_snapshot(snapshot);
+                self.update_search_matches();
                 self.sync_active_tab_from_signals();
                 self.rebuild_tabs_model();
             }
             Err(e) => self.show_toast(format!("Không sửa được ô: {e}"), true),
+        }
+    }
+
+    /// Applies current formula-bar edit and moves selection down one row in the same column,
+    /// matching spreadsheet Enter-key ergonomics.
+    pub fn apply_cell_edit_and_advance(&self) {
+        let Some(target) = self.doc_editing_cell.get().clone() else {
+            return;
+        };
+        self.apply_cell_edit();
+        let next_row = target.row + 1;
+        let next_raw = {
+            let blocks = self.doc_blocks.get();
+            (0..blocks.len()).filter_map(|i| blocks.get(i)).find_map(|b| match b {
+                UiDocBlock::Sheet { id, rows, .. } if id == target.sheet_id => {
+                    rows.get(next_row - 2)
+                        .and_then(|r| r.get(target.col))
+                        .map(|c| c.raw.clone())
+                }
+                _ => None,
+            })
+        };
+        if let Some(raw) = next_raw {
+            self.select_cell(target.sheet_id, next_row, target.col, raw);
         }
     }
 
@@ -808,19 +946,100 @@ impl UiState {
         if let Some(row) = row_to_delete {
             self.delete_row(sheet_id, row);
         } else {
-            self.show_toast("Bảng cần giữ tối thiểu 1 dòng dữ liệu (chọn ô dòng >= 2 để xóa).", true);
+            self.show_toast("Bảng cần giữ tối thiểu 1 dòng dữ liệu.", true);
+        }
+    }
+
+    pub fn delete_column(&self, sheet_id: &str, col_0based: usize) {
+        let source = self.doc_source.get().clone();
+        match delete_sheet_column(&source, sheet_id, col_0based) {
+            Ok(updated) => {
+                self.doc_editing_cell.set(None);
+                self.commit_source_change(updated, true);
+                self.show_toast(
+                    format!("Đã xóa cột {} trong {sheet_id}.", col_to_letters(col_0based)),
+                    false,
+                );
+            }
+            Err(e) => self.show_toast(format!("Không xóa được cột: {e}"), true),
+        }
+    }
+
+    pub fn delete_selected_or_last_column(&self, sheet_id: &str) {
+        let source = self.doc_source.get().clone();
+        let col_to_delete = self
+            .doc_editing_cell
+            .get()
+            .as_ref()
+            .filter(|c| c.sheet_id == sheet_id)
+            .map(|c| c.col)
+            .or_else(|| {
+                dw_doc::parse(&source).ok().and_then(|doc| {
+                    doc.blocks.iter().find_map(|b| match b {
+                        dw_doc::Block::Sheet(s) if s.id == sheet_id && s.col_count() > 1 => {
+                            Some(s.col_count() - 1)
+                        }
+                        _ => None,
+                    })
+                })
+            });
+
+        if let Some(col) = col_to_delete {
+            self.delete_column(sheet_id, col);
+        } else {
+            self.show_toast("Bảng cần giữ tối thiểu 1 cột.", true);
+        }
+    }
+
+    pub fn set_column_format(&self, sheet_id: &str, col_0based: usize, format_spec: Option<&str>) {
+        let source = self.doc_source.get().clone();
+        match set_sheet_column_format(&source, sheet_id, col_0based, format_spec) {
+            Ok(updated) => {
+                self.commit_source_change(updated, true);
+                let col_letter = col_to_letters(col_0based);
+                let desc = format_spec.unwrap_or("Tự động");
+                self.show_toast(
+                    format!("Đã đặt định dạng cột {col_letter} → {desc}."),
+                    false,
+                );
+            }
+            Err(e) => self.show_toast(format!("Không đổi được định dạng cột: {e}"), true),
         }
     }
 
     // --- Block-level Office Authoring ---
 
+    pub fn select_block(&self, block_index: Option<usize>) {
+        self.doc_selected_block.set(block_index);
+        self.sync_active_tab_from_signals();
+    }
+
     pub fn start_block_edit(&self, block_index: usize, label: String, raw_source: String) {
+        self.doc_editing_cell.set(None);
         self.doc_selected_block.set(Some(block_index));
         self.doc_editing_block.set(Some(ActiveBlockEdit {
             block_index,
             label,
         }));
         self.doc_block_draft.set(raw_source);
+        self.block_editor_focus.focus();
+    }
+
+    pub fn edit_selected_block(&self) {
+        let Some(target_idx) = *self.doc_selected_block.get() else {
+            self.show_toast("Hãy bấm chọn một khối trong tài liệu trước khi sửa.", true);
+            return;
+        };
+        let found = {
+            let blocks = self.doc_blocks.get();
+            (0..blocks.len())
+                .filter_map(|i| blocks.get(i))
+                .find(|b| b.block_index() == target_idx)
+                .map(|b| (b.edit_label(), b.raw_source().to_owned()))
+        };
+        if let Some((label, raw)) = found {
+            self.start_block_edit(target_idx, label, raw);
+        }
     }
 
     pub fn apply_block_edit(&self) {
@@ -912,7 +1131,7 @@ impl UiState {
         }
     }
 
-    // --- Persistence, Storage Policy & Office Interop ---
+    // --- Persistence, Storage Policy & Office Clipboard Interop ---
 
     pub fn set_storage_policy(&self, policy: StoragePolicy) {
         self.doc_storage_policy.set(policy);
@@ -996,37 +1215,56 @@ impl UiState {
         }
     }
 
-    pub fn apply_smart_paste(&self) {
-        let pasted = self.doc_paste_input.get().clone();
+    pub fn paste_clipboard_text(&self, pasted: &str) -> bool {
         let source = self.doc_source.get().clone();
         let sheet_id = self.next_pasted_sheet_id(&source);
-        match document_engine::smart_paste_append(&source, &pasted, &sheet_id, self.is_dark()) {
+        match document_engine::smart_paste_append(&source, pasted, &sheet_id, self.is_dark()) {
             Ok((updated, snapshot)) => {
                 self.push_undo_snapshot(source);
                 self.doc_source.set(updated);
                 self.doc_dirty.set(true);
-                self.doc_paste_input.set(String::new());
                 self.apply_snapshot(snapshot);
+                self.update_search_matches();
                 self.sync_active_tab_from_signals();
                 self.rebuild_tabs_model();
-                self.show_toast("Đã chuyển đổi và chèn nội dung Excel/Word vào .demen.", false);
+                self.show_toast("Đã dán và chuyển đổi dữ liệu từ Clipboard vào .demen.", false);
+                true
             }
-            Err(e) => self.show_toast(e, true),
+            Err(e) => {
+                self.show_toast(e, true);
+                false
+            }
+        }
+    }
+
+    pub fn apply_smart_paste(&self) {
+        let pasted = self.doc_paste_input.get().clone();
+        if self.paste_clipboard_text(&pasted) {
+            self.doc_paste_input.set(String::new());
+        }
+    }
+
+    pub fn extract_sheet_tsv(&self, sheet_id: &str, include_formulas: bool) -> Option<String> {
+        let source = self.doc_source.get().clone();
+        match document_engine::copy_sheet_as_tsv(&source, sheet_id, include_formulas) {
+            Ok(tsv) => {
+                self.doc_copy_tsv_output.set(tsv.clone());
+                Some(tsv)
+            }
+            Err(e) => {
+                self.show_toast(e, true);
+                None
+            }
         }
     }
 
     pub fn copy_sheet_tsv(&self, sheet_id: String, include_formulas: bool) {
-        let source = self.doc_source.get().clone();
-        match document_engine::copy_sheet_as_tsv(&source, &sheet_id, include_formulas) {
-            Ok(tsv) => {
-                self.doc_copy_tsv_output.set(tsv);
-                self.show_interop_drawer.set(true);
-                self.show_toast(
-                    format!("Đã trích xuất TSV cho bảng `{sheet_id}` (sẵn sàng dán sang Excel)."),
-                    false,
-                );
-            }
-            Err(e) => self.show_toast(e, true),
+        if self.extract_sheet_tsv(&sheet_id, include_formulas).is_some() {
+            self.show_interop_drawer.set(true);
+            self.show_toast(
+                format!("Đã trích xuất TSV cho bảng `{sheet_id}` (sẵn sàng dán sang Excel)."),
+                false,
+            );
         }
     }
 
@@ -1321,4 +1559,68 @@ impl UiState {
         self.doc_diagnostics
             .set(ModelRc::new(VecModel::from(diags)));
     }
+}
+
+fn find_next_case_insensitive(haystack: &str, needle: &str) -> Option<(usize, usize)> {
+    let needle_chars: Vec<char> = needle.chars().flat_map(char::to_lowercase).collect();
+    if needle_chars.is_empty() {
+        return None;
+    }
+
+    for (start_byte, _) in haystack.char_indices() {
+        let mut h_bytes = start_byte;
+        let mut matched = true;
+        for &n_ch in &needle_chars {
+            let mut sub = haystack[h_bytes..].char_indices();
+            let Some((_, h_ch)) = sub.next() else {
+                matched = false;
+                break;
+            };
+            let next_byte = h_bytes + h_ch.len_utf8();
+            let mut lower_iter = h_ch.to_lowercase();
+            let first = lower_iter.next();
+            if first != Some(n_ch) || lower_iter.next().is_some() {
+                matched = false;
+                break;
+            }
+            h_bytes = next_byte;
+        }
+        if matched {
+            return Some((start_byte, h_bytes));
+        }
+    }
+    None
+}
+
+fn count_case_insensitive(haystack: &str, needle: &str) -> usize {
+    let mut offset = 0usize;
+    let mut count = 0usize;
+    while offset < haystack.len() {
+        let Some((s, e)) = find_next_case_insensitive(&haystack[offset..], needle) else {
+            break;
+        };
+        count += 1;
+        offset += e.max(s + 1);
+    }
+    count
+}
+
+fn replace_all_case_insensitive(haystack: &str, needle: &str, replacement: &str) -> (String, usize) {
+    let mut out = String::with_capacity(haystack.len());
+    let mut offset = 0usize;
+    let mut count = 0usize;
+    while offset < haystack.len() {
+        let Some((s, e)) = find_next_case_insensitive(&haystack[offset..], needle) else {
+            break;
+        };
+        out.push_str(&haystack[offset..offset + s]);
+        out.push_str(replacement);
+        count += 1;
+        offset += e.max(s + 1);
+    }
+    if count == 0 {
+        return (haystack.to_owned(), 0);
+    }
+    out.push_str(&haystack[offset..]);
+    (out, count)
 }

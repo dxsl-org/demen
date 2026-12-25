@@ -1,212 +1,274 @@
-//! Design tokens and Lipos `Theme`/`Design` implementations for Demen Office.
+//! Appearance presets for Demen: Lipos official house style (`lipos_designs::LIPOS`)
+//! and warm editorial `Paper` (`PAPER_THEME` palette + refined Lipos `Look` & metrics).
 
 use lipos::prelude::Color;
-use lipos::theme::{Design, Metrics, Shape, SystemPalette, Theme};
+use lipos::render::BoxShadow;
+use lipos::theme::{
+    Design, Elevation, FocusRing, Look, Metrics, PAPER_THEME, Shape, StateLayer, SystemPalette,
+    Theme,
+};
+use lipos_designs::{LIPOS, LiposLook};
 
-/// User-selectable theme mode.
+/// User-selectable appearance preset switching both `Design` and `SystemPalette`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ThemeMode {
-    /// Follow the operating system's light/dark appearance.
+pub enum AppearancePreset {
+    /// Crisp Lipos light design (Linear-inspired hairline borders, indigo accent).
     #[default]
-    System,
-    /// Warm paper light theme.
-    Light,
-    /// Warm charcoal dark theme.
-    Dark,
+    LiposLight,
+    /// Warm sepia cream paper design (`#F6F3EB` canvas, `#FAF8F3` elevated page, terracotta `#9C5B28`).
+    Paper,
+    /// Graphite Lipos dark design.
+    LiposDark,
+    /// Lipos design following OS light/dark appearance.
+    LiposSystem,
 }
 
-impl ThemeMode {
-    pub const ALL: [ThemeMode; 3] = [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark];
+impl AppearancePreset {
+    pub const ALL: [AppearancePreset; 4] = [
+        AppearancePreset::LiposLight,
+        AppearancePreset::Paper,
+        AppearancePreset::LiposDark,
+        AppearancePreset::LiposSystem,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
-            ThemeMode::System => "Hệ thống",
-            ThemeMode::Light => "Sáng",
-            ThemeMode::Dark => "Tối",
+            AppearancePreset::LiposLight => "Lipos Sáng",
+            AppearancePreset::Paper => "Paper (Giấy)",
+            AppearancePreset::LiposDark => "Lipos Tối",
+            AppearancePreset::LiposSystem => "Lipos Hệ thống",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            AppearancePreset::LiposLight => AppearancePreset::Paper,
+            AppearancePreset::Paper => AppearancePreset::LiposDark,
+            AppearancePreset::LiposDark => AppearancePreset::LiposSystem,
+            AppearancePreset::LiposSystem => AppearancePreset::LiposLight,
+        }
+    }
+
+    pub fn design(self) -> &'static dyn Design {
+        match self {
+            AppearancePreset::Paper => &DEMEN_PAPER_DESIGN,
+            AppearancePreset::LiposLight
+            | AppearancePreset::LiposDark
+            | AppearancePreset::LiposSystem => &LIPOS,
+        }
+    }
+
+    pub fn palette(self, sys: SystemPalette) -> SystemPalette {
+        match self {
+            AppearancePreset::LiposLight => SystemPalette::Light,
+            AppearancePreset::Paper => SystemPalette::Paper,
+            AppearancePreset::LiposDark => SystemPalette::Dark,
+            AppearancePreset::LiposSystem => sys,
+        }
+    }
+
+    pub fn is_dark(self, sys: SystemPalette) -> bool {
+        self.palette(sys) == SystemPalette::Dark
+    }
+
+    pub fn accent_color(self, sys: SystemPalette) -> Color {
+        match self.palette(sys) {
+            SystemPalette::Paper => Color::rgb(0x9C, 0x5B, 0x28),
+            _ => Color::rgb(0x5E, 0x6A, 0xD2),
+        }
+    }
+
+    /// Background of the centered editorial `.demen` document page.
+    pub fn page_surface(self, sys: SystemPalette) -> Color {
+        match self.palette(sys) {
+            SystemPalette::Dark => Color::rgb(0x17, 0x18, 0x1A),
+            SystemPalette::Paper => Color::rgb(0xFF, 0xFE, 0xFA),
+            _ => Color::rgb(0xFF, 0xFF, 0xFF),
+        }
+    }
+
+    /// Soft hairline border around unselected blocks or the document page.
+    pub fn subtle_border(self, sys: SystemPalette) -> Color {
+        match self.palette(sys) {
+            SystemPalette::Dark => Color::rgb(0x26, 0x27, 0x2B),
+            SystemPalette::Paper => Color::rgb(0xDF, 0xDA, 0xCE),
+            _ => Color::rgb(0xE8, 0xE8, 0xEC),
+        }
+    }
+
+    /// Subtle tint shown when hovering a selectable block on the editorial page.
+    pub fn hover_tint(self, sys: SystemPalette) -> Color {
+        match self.palette(sys) {
+            SystemPalette::Dark => Color::rgba(0xEE, 0xEF, 0xF1, 10),
+            SystemPalette::Paper => Color::rgba(0x9C, 0x5B, 0x28, 12),
+            _ => Color::rgba(0x5E, 0x6A, 0xD2, 10),
+        }
+    }
+
+    /// Subtle highlight fill for the currently selected block.
+    pub fn selection_tint(self, sys: SystemPalette) -> Color {
+        match self.palette(sys) {
+            SystemPalette::Dark => Color::rgba(0x5E, 0x6A, 0xD2, 26),
+            SystemPalette::Paper => Color::rgba(0x9C, 0x5B, 0x28, 18),
+            _ => Color::rgba(0x5E, 0x6A, 0xD2, 16),
+        }
+    }
+
+    /// Elevated surface fill used for spreadsheet cards & active editors inside the page.
+    pub fn card_surface(self, sys: SystemPalette) -> Color {
+        match self.palette(sys) {
+            SystemPalette::Dark => Color::rgb(0x1D, 0x1E, 0x22),
+            SystemPalette::Paper => Color::rgb(0xF6, 0xF3, 0xEB),
+            _ => Color::rgb(0xF8, 0xF8, 0xFA),
         }
     }
 }
 
-/// Semantic accent and status colors beyond `lipos::theme::Theme`.
-#[derive(Debug, Clone, Copy)]
-pub struct ThemePalette {
-    pub paper: Color,
-    pub surface_raised: Color,
-    pub text_subtle: Color,
-    pub accent_soft: Color,
-    pub success: Color,
-    pub warning: Color,
-    pub danger: Color,
-}
+const PAPER_SHAPE: Shape = Shape::DEFAULT
+    .with_control_radius(6.0)
+    .with_panel_radius(8.0)
+    .with_border_width(1.0);
 
-impl ThemePalette {
-    pub const LIGHT: Self = Self {
-        paper: Color::rgb(0xff, 0xfd, 0xf8),
-        surface_raised: Color::rgb(0xff, 0xff, 0xff),
-        text_subtle: Color::rgb(0x66, 0x5f, 0x56),
-        accent_soft: Color::rgb(0xe7, 0xec, 0xf6),
-        success: Color::rgb(0x2c, 0x74, 0x49),
-        warning: Color::rgb(0x8a, 0x5a, 0x0c),
-        danger: Color::rgb(0xa8, 0x36, 0x36),
-    };
+const PAPER_METRICS: Metrics = Metrics::DEFAULT
+    .with_control_pad(10.0, 4.0)
+    .with_control_min_height(28.0)
+    .with_row_height(28.0)
+    .with_indicator(14.0, 1.75)
+    .with_label_gap(8.0)
+    .with_slider(3.0, 7.0)
+    .with_scrollbar(6.0, 24.0)
+    .with_rows(28.0, 28.0, 4.0)
+    .with_field(28.0, 5.0);
 
-    pub const DARK: Self = Self {
-        paper: Color::rgb(0x1e, 0x1d, 0x1a),
-        surface_raised: Color::rgb(0x22, 0x21, 0x1e),
-        text_subtle: Color::rgb(0xa3, 0x9c, 0x91),
-        accent_soft: Color::rgb(0x24, 0x2d, 0x42),
-        success: Color::rgb(0x7f, 0xc4, 0x9a),
-        warning: Color::rgb(0xdc, 0xae, 0x63),
-        danger: Color::rgb(0xec, 0x94, 0x8c),
-    };
-}
+const PAPER_FOCUS: FocusRing = FocusRing::new(Color::rgba(0x9C, 0x5B, 0x28, 178))
+    .with_width(2.0)
+    .with_offset(1.0)
+    .with_follows_shape(true);
 
-/// Returns the semantic palette for the given resolved `SystemPalette`.
-pub fn palette_for(system: SystemPalette) -> &'static ThemePalette {
-    match system {
-        SystemPalette::Dark => &ThemePalette::DARK,
-        SystemPalette::Light | SystemPalette::Paper | _ => &ThemePalette::LIGHT,
-    }
-}
+static PAPER_LOOK: LiposLook = LiposLook {
+    on_accent: Color::WHITE,
+    raised: Color::rgb(0xFF, 0xFE, 0xFA),
+    raised_hovered: Color::rgb(0xEC, 0xE7, 0xDC),
+    border_hovered: Color::rgb(0xC2, 0xBA, 0xA8),
+    mark_border: Color::rgb(0x7A, 0x74, 0x69),
+    highlight: Color::TRANSPARENT,
+    row_hovered: Color::rgb(0xEE, 0xEA, 0xDF),
+    knob: Color::rgb(0x2B, 0x2B, 0x2A),
+    thumb: Color::rgba(0x2B, 0x2B, 0x2A, 60),
+};
 
-/// Warm-paper light theme (`#f5f2ec` canvas, `#34508a` ink-blue accent).
-pub struct DemenLightTheme;
+/// Warm cream-paper theme combining Lipos's official `PAPER_THEME` colors with
+/// `LiposLook` precision geometry and shadows.
+pub struct DemenPaperTheme;
 
-impl Theme for DemenLightTheme {
+impl Theme for DemenPaperTheme {
     fn bg(&self) -> Color {
-        Color::rgb(0xf5, 0xf2, 0xec)
+        PAPER_THEME.bg()
     }
     fn surface(&self) -> Color {
-        Color::rgb(0xfa, 0xf8, 0xf4)
+        Color::rgb(0xFA, 0xF8, 0xF3)
     }
     fn border(&self) -> Color {
-        Color::rgb(0xcd, 0xc5, 0xb8)
+        PAPER_THEME.border()
     }
     fn text_primary(&self) -> Color {
-        Color::rgb(0x24, 0x22, 0x1f)
+        PAPER_THEME.text_primary()
     }
     fn text_secondary(&self) -> Color {
-        Color::rgb(0x57, 0x52, 0x49)
+        PAPER_THEME.text_secondary()
     }
     fn accent(&self) -> Color {
-        Color::rgb(0x34, 0x50, 0x8a)
+        PAPER_THEME.accent()
     }
     fn button_normal(&self) -> Color {
-        Color::rgb(0xfa, 0xf8, 0xf4)
+        Color::rgb(0xFC, 0xFA, 0xF5)
     }
     fn button_hovered(&self) -> Color {
-        Color::rgb(0xed, 0xe9, 0xe1)
+        Color::rgb(0xEC, 0xE7, 0xDC)
     }
     fn button_pressed(&self) -> Color {
-        Color::rgb(0xe4, 0xdf, 0xd5)
+        Color::rgb(0xE1, 0xDB, 0xCE)
     }
     fn input_bg(&self) -> Color {
-        Color::rgb(0xff, 0xfd, 0xf8)
+        PAPER_THEME.input_bg()
     }
     fn input_focused_bg(&self) -> Color {
-        Color::rgb(0xff, 0xff, 0xff)
+        PAPER_THEME.input_focused_bg()
     }
     fn input_focused_border(&self) -> Color {
-        Color::rgb(0x34, 0x50, 0x8a)
+        PAPER_THEME.input_focused_border()
+    }
+    fn list_selected_bg(&self) -> Color {
+        Color::rgb(0xF1, 0xE4, 0xD8)
+    }
+    fn list_selected_fg(&self) -> Color {
+        PAPER_THEME.text_primary()
+    }
+    fn divider(&self) -> Color {
+        Color::rgb(0xE3, 0xDE, 0xD2)
     }
     fn shape(&self) -> Shape {
-        Shape::DEFAULT
+        PAPER_SHAPE
     }
     fn metrics(&self) -> Metrics {
-        Metrics::DEFAULT
+        PAPER_METRICS
+    }
+    fn state_layer(&self) -> StateLayer {
+        StateLayer::DEFAULT.with_hover(10).with_pressed(20)
+    }
+    fn focus_ring(&self) -> FocusRing {
+        PAPER_FOCUS
+    }
+    fn elevation(&self, level: Elevation) -> Option<BoxShadow> {
+        match level {
+            Elevation::Popup => Some(BoxShadow {
+                color: Color::rgba(0x3A, 0x2E, 0x20, 42),
+                blur: 18.0,
+                offset_x: 0.0,
+                offset_y: 6.0,
+            }),
+            Elevation::Dialog | _ => Some(BoxShadow {
+                color: Color::rgba(0x3A, 0x2E, 0x20, 56),
+                blur: 30.0,
+                offset_x: 0.0,
+                offset_y: 12.0,
+            }),
+        }
+    }
+    fn look(&self) -> &dyn Look {
+        &PAPER_LOOK
     }
     fn badge_dirty(&self) -> Color {
-        Color::rgb(0x8a, 0x5a, 0x0c)
+        PAPER_THEME.badge_dirty()
     }
     fn badge_attention(&self) -> Color {
-        Color::rgb(0x34, 0x50, 0x8a)
+        PAPER_THEME.badge_attention()
     }
     fn badge_error(&self) -> Color {
-        Color::rgb(0xa8, 0x36, 0x36)
+        PAPER_THEME.badge_error()
     }
     fn badge_success(&self) -> Color {
-        Color::rgb(0x2c, 0x74, 0x49)
+        Color::rgb(0x2C, 0x74, 0x49)
+    }
+    fn link(&self) -> Color {
+        PAPER_THEME.link()
     }
 }
 
-/// Warm-charcoal dark theme (`#151413` canvas, `#9db1de` ink-blue accent).
-pub struct DemenDarkTheme;
+pub static DEMEN_PAPER_THEME: DemenPaperTheme = DemenPaperTheme;
 
-impl Theme for DemenDarkTheme {
-    fn bg(&self) -> Color {
-        Color::rgb(0x15, 0x14, 0x13)
-    }
-    fn surface(&self) -> Color {
-        Color::rgb(0x1b, 0x1a, 0x18)
-    }
-    fn border(&self) -> Color {
-        Color::rgb(0x45, 0x42, 0x3d)
-    }
-    fn text_primary(&self) -> Color {
-        Color::rgb(0xec, 0xe8, 0xe1)
-    }
-    fn text_secondary(&self) -> Color {
-        Color::rgb(0xbd, 0xb6, 0xab)
-    }
-    fn accent(&self) -> Color {
-        Color::rgb(0x9d, 0xb1, 0xde)
-    }
-    fn button_normal(&self) -> Color {
-        Color::rgb(0x22, 0x21, 0x1e)
-    }
-    fn button_hovered(&self) -> Color {
-        Color::rgb(0x2a, 0x28, 0x25)
-    }
-    fn button_pressed(&self) -> Color {
-        Color::rgb(0x33, 0x31, 0x2d)
-    }
-    fn input_bg(&self) -> Color {
-        Color::rgb(0x1e, 0x1d, 0x1a)
-    }
-    fn input_focused_bg(&self) -> Color {
-        Color::rgb(0x22, 0x21, 0x1e)
-    }
-    fn input_focused_border(&self) -> Color {
-        Color::rgb(0x9d, 0xb1, 0xde)
-    }
-    fn shape(&self) -> Shape {
-        Shape::DEFAULT
-    }
-    fn metrics(&self) -> Metrics {
-        Metrics::DEFAULT
-    }
-    fn badge_dirty(&self) -> Color {
-        Color::rgb(0xdc, 0xae, 0x63)
-    }
-    fn badge_attention(&self) -> Color {
-        Color::rgb(0x9d, 0xb1, 0xde)
-    }
-    fn badge_error(&self) -> Color {
-        Color::rgb(0xec, 0x94, 0x8c)
-    }
-    fn badge_success(&self) -> Color {
-        Color::rgb(0x7f, 0xc4, 0x9a)
-    }
-}
+/// Editorial warm paper `Design` for Demen.
+pub struct DemenPaperDesign;
 
-pub static DEMEN_LIGHT: DemenLightTheme = DemenLightTheme;
-pub static DEMEN_DARK: DemenDarkTheme = DemenDarkTheme;
+pub static DEMEN_PAPER_DESIGN: DemenPaperDesign = DemenPaperDesign;
 
-/// Lipos `Design` wrapping `DemenLightTheme` and `DemenDarkTheme`.
-pub struct DemenDesign;
-
-pub static DEMEN_DESIGN: DemenDesign = DemenDesign;
-
-impl Design for DemenDesign {
+impl Design for DemenPaperDesign {
     fn name(&self) -> &'static str {
-        "Demen"
+        "Demen Paper"
     }
 
-    fn theme(&self, palette: SystemPalette) -> &'static dyn Theme {
-        match palette {
-            SystemPalette::Dark => &DEMEN_DARK,
-            SystemPalette::Light | SystemPalette::Paper | _ => &DEMEN_LIGHT,
-        }
+    fn theme(&self, _palette: SystemPalette) -> &'static dyn Theme {
+        &DEMEN_PAPER_THEME
     }
 
     fn follows_system_accent(&self) -> bool {
