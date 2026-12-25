@@ -1,0 +1,205 @@
+//! Native Lipos `MenuBar` for Demen Office (`Tệp`, `Chèn`, `Xem`, `Lưu trữ`).
+
+use dw_doc::{DemenExportFormat, StoragePolicy};
+use lipos::widgets::{Menu, MenuBar, MenuItem};
+
+use crate::templates::{DocTemplate, InsertBlockKind};
+use crate::state::{DocViewMode, UiState};
+
+pub fn view(state: &UiState) -> MenuBar {
+    let file_menu = build_file_menu(state);
+    let insert_menu = build_insert_menu(state);
+    let view_menu = build_view_menu(state);
+    let storage_menu = build_storage_menu(state);
+
+    MenuBar::new([file_menu, insert_menu, view_menu, storage_menu])
+}
+
+fn build_file_menu(state: &UiState) -> Menu {
+    let mut template_sub = Menu::new("Tài liệu mới từ mẫu");
+    for tpl in DocTemplate::ALL {
+        let st = state.clone();
+        template_sub = template_sub.item(MenuItem::new(tpl.title()).on_activated(move || {
+            st.new_tab_from_template(tpl);
+        }));
+    }
+
+    let mut export_sub = Menu::new("Xuất ra định dạng khác");
+    for fmt in DemenExportFormat::ALL {
+        let st = state.clone();
+        export_sub = export_sub.item(
+            MenuItem::new(format!("{} (.{})…", fmt.label(), fmt.extension())).on_activated(
+                move || {
+                    st.doc_export_format.set(fmt);
+                    st.pick_export_file();
+                },
+            ),
+        );
+    }
+
+    let s_new = state.clone();
+    let s_open = state.clone();
+    let s_save = state.clone();
+    let s_save_as = state.clone();
+    let s_import = state.clone();
+    let s_close = state.clone();
+    let s_undo = state.clone();
+    let s_redo = state.clone();
+    let s_interop = state.clone();
+
+    Menu::new("&Tệp")
+        .item(
+            MenuItem::new("Tạo tài liệu trống")
+                .shortcut("Ctrl+N")
+                .on_activated(move || s_new.new_tab_from_template(DocTemplate::Blank)),
+        )
+        .submenu(template_sub)
+        .separator()
+        .item(
+            MenuItem::new("Mở .demen…")
+                .shortcut("Ctrl+O")
+                .on_activated(move || s_open.pick_open_file()),
+        )
+        .item(
+            MenuItem::new("Nhập Word / Excel / PowerPoint / CSV…")
+                .shortcut("Ctrl+I")
+                .on_activated(move || s_import.pick_import_file()),
+        )
+        .separator()
+        .item(
+            MenuItem::new("Lưu")
+                .shortcut("Ctrl+S")
+                .on_activated(move || s_save.save_current()),
+        )
+        .item(
+            MenuItem::new("Lưu thành…")
+                .shortcut("Ctrl+Shift+S")
+                .on_activated(move || s_save_as.pick_save_file()),
+        )
+        .submenu(export_sub)
+        .separator()
+        .item(
+            MenuItem::new("Hoàn tác")
+                .shortcut("Ctrl+Z")
+                .enabled(state.can_undo.map(|b| *b))
+                .on_activated(move || s_undo.undo()),
+        )
+        .item(
+            MenuItem::new("Làm lại")
+                .shortcut("Ctrl+Y")
+                .enabled(state.can_redo.map(|b| *b))
+                .on_activated(move || s_redo.redo()),
+        )
+        .item(
+            MenuItem::new("Dán / Chép Excel · Word…")
+                .shortcut("Ctrl+Shift+V")
+                .on_activated(move || s_interop.show_interop_drawer.update(|v| *v = !*v)),
+        )
+        .separator()
+        .item(
+            MenuItem::new("Đóng thẻ hiện tại")
+                .shortcut("Ctrl+W")
+                .on_activated(move || {
+                    let id = *s_close.active_tab_id.get();
+                    s_close.close_tab(id);
+                }),
+        )
+}
+
+fn build_insert_menu(state: &UiState) -> Menu {
+    let mut menu = Menu::new("&Chèn");
+    for kind in InsertBlockKind::ALL {
+        let st = state.clone();
+        menu = menu.item(
+            MenuItem::new(kind.menu_label()).on_activated(move || st.insert_block(kind)),
+        );
+    }
+    menu
+}
+
+fn build_view_menu(state: &UiState) -> Menu {
+    let s_doc = state.clone();
+    let s_split = state.clone();
+    let s_src = state.clone();
+    let s_slides = state.clone();
+    let s_outline = state.clone();
+    let s_recent = state.clone();
+    let s_theme = state.clone();
+
+    Menu::new("&Xem")
+        .item(
+            MenuItem::new("Chế độ Tài liệu (Văn bản + Lưới bảng)")
+                .shortcut("Ctrl+1")
+                .checked(state.doc_view_mode.map(|m| *m == DocViewMode::Document))
+                .on_activated(move || s_doc.doc_view_mode.set(DocViewMode::Document)),
+        )
+        .item(
+            MenuItem::new("Chế độ Chia đôi (Mã nguồn | Tài liệu)")
+                .shortcut("Ctrl+2")
+                .checked(state.doc_view_mode.map(|m| *m == DocViewMode::Split))
+                .on_activated(move || s_split.doc_view_mode.set(DocViewMode::Split)),
+        )
+        .item(
+            MenuItem::new("Chế độ Mã nguồn .demen")
+                .shortcut("Ctrl+3")
+                .checked(state.doc_view_mode.map(|m| *m == DocViewMode::Source))
+                .on_activated(move || s_src.doc_view_mode.set(DocViewMode::Source)),
+        )
+        .item(
+            MenuItem::new("Trình chiếu Slide 16:9")
+                .shortcut("F5")
+                .checked(state.doc_view_mode.map(|m| *m == DocViewMode::Slides))
+                .on_activated(move || s_slides.doc_view_mode.set(DocViewMode::Slides)),
+        )
+        .separator()
+        .item(
+            MenuItem::new("Hiện / Ẩn Mục lục")
+                .shortcut("Ctrl+B")
+                .checked(state.show_outline.map(|b| *b))
+                .on_activated(move || s_outline.show_outline.update(|v| *v = !*v)),
+        )
+        .item(
+            MenuItem::new("Thư viện Mẫu & Tệp gần đây")
+                .checked(state.show_recent_drawer.map(|b| *b))
+                .on_activated(move || s_recent.show_recent_drawer.update(|v| *v = !*v)),
+        )
+        .item(
+            MenuItem::new("Đổi giao diện (Hệ thống / Sáng / Tối)")
+                .on_activated(move || s_theme.cycle_theme_mode()),
+        )
+}
+
+fn build_storage_menu(state: &UiState) -> Menu {
+    let s_auto = state.clone();
+    let s_plain = state.clone();
+    let s_zip = state.clone();
+
+    Menu::new("&Lưu trữ")
+        .item(
+            MenuItem::new("Tự động nén khi ≥ 512 KB (Khuyên dùng)")
+                .checked(
+                    state
+                        .doc_storage_policy
+                        .map(|p| matches!(p, StoragePolicy::Auto { .. })),
+                )
+                .on_activated(move || s_auto.set_storage_policy(StoragePolicy::default())),
+        )
+        .item(
+            MenuItem::new("Luôn lưu UTF-8 thuần (dễ đọc, thân thiện Git)")
+                .checked(
+                    state
+                        .doc_storage_policy
+                        .map(|p| matches!(p, StoragePolicy::PlainText)),
+                )
+                .on_activated(move || s_plain.set_storage_policy(StoragePolicy::PlainText)),
+        )
+        .item(
+            MenuItem::new("Luôn nén ZIP (gọn dung lượng)")
+                .checked(
+                    state
+                        .doc_storage_policy
+                        .map(|p| matches!(p, StoragePolicy::AlwaysCompressed)),
+                )
+                .on_activated(move || s_zip.set_storage_policy(StoragePolicy::AlwaysCompressed)),
+        )
+}

@@ -1,0 +1,29 @@
+[package]
+name = "dw-ui"
+description = "Demen — native pure-Rust living-document office application for .demen files."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "demen"
+path = "src/main.rs"
+
+[dependencies]
+dw-doc = { workspace = true }
+
+lipos = { workspace = true }
+lipos-winit = { workspace = true }
+lipos-fonts = { workspace = true }
+lipos-designs = { workspace = true }
+
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+rfd = "0.17"
+pollster = "1"
+
+[dev-dependencies]
+tempfile = "3.27.0"

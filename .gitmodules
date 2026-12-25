@@ -1,0 +1,3 @@
+[submodule "vendor/lipos"]
+	path = vendor/lipos
+	url = https://github.com/dxsl-org/lipos.git

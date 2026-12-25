@@ -1,0 +1,508 @@
+//! Offline engine bridging `dw-doc` parsing, formula evaluation, vector rendering,
+//! structural edits, and Office interop for Demen UI.
+
+use std::path::Path;
+
+use dw_doc::{
+    Block, CellVal, DemenContainer, DemenExportFormat, Diagnostic, MathSyntax, RenderTheme,
+    StorageMode, StoragePolicy, edit_sheet_cell, evaluate, export_document_to_path,
+    import_file_to_demen, open_file, parse, project_slides, render_chart, render_diagram,
+    render_math, render_plot, render_slide_svg, resolve_inline_text, save_file, sheet_to_tsv,
+    smart_paste_to_demen,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SheetCellView {
+    pub row: usize,
+    pub col: usize,
+    pub raw: String,
+    pub formatted: String,
+    pub is_formula: bool,
+    pub is_error: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutlineItem {
+    pub block_index: usize,
+    pub kind_icon: String,
+    pub label: String,
+    pub slide_index: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum RenderedBlock {
+    Heading {
+        block_index: usize,
+        raw_source: String,
+        level: u8,
+        text: String,
+        slide_marker: bool,
+    },
+    Paragraph {
+        block_index: usize,
+        raw_source: String,
+        text: String,
+    },
+    Sheet {
+        block_index: usize,
+        raw_source: String,
+        id: String,
+        title: Option<String>,
+        headers: Vec<String>,
+        rows: Vec<Vec<SheetCellView>>,
+    },
+    Visual {
+        block_index: usize,
+        raw_source: String,
+        id: String,
+        kind: String,
+        title: Option<String>,
+        svg: String,
+        width: f32,
+        height: f32,
+        error: Option<String>,
+    },
+    Code {
+        block_index: usize,
+        raw_source: String,
+        lang: String,
+        body: String,
+    },
+    SlideRef {
+        block_index: usize,
+        raw_source: String,
+        slide_index: usize,
+        title: String,
+        layout: String,
+    },
+    ThematicBreak {
+        block_index: usize,
+        raw_source: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SlideRenderItem {
+    pub index: usize,
+    pub id: String,
+    pub title: String,
+    pub layout: String,
+    pub notes: Option<String>,
+    pub svg: String,
+    pub width: f32,
+    pub height: f32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DocumentSnapshot {
+    pub title: String,
+    pub blocks: Vec<RenderedBlock>,
+    pub outline: Vec<OutlineItem>,
+    pub slides: Vec<SlideRenderItem>,
+    pub diagnostics: Vec<Diagnostic>,
+    pub sheet_count: usize,
+    pub slide_count: usize,
+    pub block_count: usize,
+}
+
+fn slice_span(source: &str, start: usize, end: usize) -> String {
+    source
+        .get(start..end)
+        .map(str::to_owned)
+        .unwrap_or_default()
+}
+
+/// Parses, evaluates formulas + inline expressions, and renders SVG blocks + 16:9 slides.
+pub fn evaluate_and_render(source: &str, dark: bool) -> Result<DocumentSnapshot, String> {
+    let doc = parse(source).map_err(|e| e.to_string())?;
+    let eval = evaluate(&doc);
+    let theme = if dark {
+        RenderTheme::dark()
+    } else {
+        RenderTheme::light()
+    };
+
+    let projected = project_slides(&doc, &eval);
+    let total_slides = projected.len();
+    let slides: Vec<SlideRenderItem> = projected
+        .iter()
+        .enumerate()
+        .map(|(index, slide)| {
+            let vis = render_slide_svg(slide, index, total_slides, &eval, &theme);
+            SlideRenderItem {
+                index,
+                id: slide.id.clone(),
+                title: slide.title.clone(),
+                layout: slide.layout.clone(),
+                notes: slide.notes.clone(),
+                svg: vis.svg,
+                width: vis.width,
+                height: vis.height,
+            }
+        })
+        .collect();
+
+    let mut blocks = Vec::with_capacity(doc.blocks.len());
+    let mut outline = Vec::new();
+    let mut sheet_count = 0usize;
+
+    for (block_index, block) in doc.blocks.iter().enumerate() {
+        let span = block.span();
+        let raw_source = slice_span(source, span.start, span.end);
+
+        match block {
+            Block::Heading {
+                level,
+                inlines,
+                id,
+                slide_marker,
+                ..
+            } => {
+                let text = resolve_inline_text(inlines, &eval);
+                let slide_index = if *slide_marker {
+                    id.as_ref()
+                        .and_then(|hid| slides.iter().position(|s| s.id == *hid))
+                        .or_else(|| slides.iter().position(|s| s.title == text))
+                } else {
+                    None
+                };
+                let prefix = "#".repeat((*level as usize).clamp(1, 4));
+                outline.push(OutlineItem {
+                    block_index,
+                    kind_icon: prefix,
+                    label: text.clone(),
+                    slide_index,
+                });
+                blocks.push(RenderedBlock::Heading {
+                    block_index,
+                    raw_source,
+                    level: *level,
+                    text,
+                    slide_marker: *slide_marker,
+                });
+            }
+            Block::Paragraph { inlines, .. } => blocks.push(RenderedBlock::Paragraph {
+                block_index,
+                raw_source,
+                text: resolve_inline_text(inlines, &eval),
+            }),
+            Block::Sheet(sheet) => {
+                sheet_count += 1;
+                if let Some(ev) = eval.sheet(&sheet.id) {
+                    let headers = ev.headers.iter().map(|h| h.raw.clone()).collect();
+                    let rows = ev
+                        .rows
+                        .iter()
+                        .map(|r| {
+                            r.iter()
+                                .map(|c| SheetCellView {
+                                    row: c.row,
+                                    col: c.col,
+                                    raw: c.raw.clone(),
+                                    formatted: c.formatted.clone(),
+                                    is_formula: c.raw.trim_start().starts_with('='),
+                                    is_error: matches!(c.value, CellVal::Error(_)),
+                                })
+                                .collect()
+                        })
+                        .collect();
+                    let label = sheet
+                        .title
+                        .clone()
+                        .unwrap_or_else(|| format!("Bảng {}", sheet.id));
+                    outline.push(OutlineItem {
+                        block_index,
+                        kind_icon: "📊".to_owned(),
+                        label,
+                        slide_index: None,
+                    });
+                    blocks.push(RenderedBlock::Sheet {
+                        block_index,
+                        raw_source,
+                        id: sheet.id.clone(),
+                        title: sheet.title.clone(),
+                        headers,
+                        rows,
+                    });
+                }
+            }
+            Block::Chart(chart) => {
+                let label = chart
+                    .title
+                    .clone()
+                    .unwrap_or_else(|| format!("Biểu đồ {}", chart.id));
+                outline.push(OutlineItem {
+                    block_index,
+                    kind_icon: "📈".to_owned(),
+                    label,
+                    slide_index: None,
+                });
+                blocks.push(render_visual_or_err(
+                    block_index,
+                    raw_source,
+                    chart.id.clone(),
+                    "chart",
+                    chart.title.clone(),
+                    render_chart(chart, &eval, &theme),
+                ));
+            }
+            Block::Plot(plot) => {
+                let label = plot
+                    .title
+                    .clone()
+                    .unwrap_or_else(|| format!("Đồ thị {}", plot.id));
+                outline.push(OutlineItem {
+                    block_index,
+                    kind_icon: "📉".to_owned(),
+                    label,
+                    slide_index: None,
+                });
+                blocks.push(render_visual_or_err(
+                    block_index,
+                    raw_source,
+                    plot.id.clone(),
+                    "plot",
+                    plot.title.clone(),
+                    render_plot(plot, &theme),
+                ));
+            }
+            Block::Diagram(diagram) => {
+                let label = diagram
+                    .title
+                    .clone()
+                    .unwrap_or_else(|| format!("Sơ đồ {}", diagram.id));
+                outline.push(OutlineItem {
+                    block_index,
+                    kind_icon: "🔀".to_owned(),
+                    label,
+                    slide_index: None,
+                });
+                blocks.push(render_visual_or_err(
+                    block_index,
+                    raw_source,
+                    diagram.id.clone(),
+                    "diagram",
+                    diagram.title.clone(),
+                    render_diagram(diagram, &theme),
+                ));
+            }
+            Block::MathDisplay {
+                syntax,
+                body,
+                id,
+                ..
+            } => {
+                let kind = match syntax {
+                    MathSyntax::Latex => "math:latex",
+                    MathSyntax::Typst => "math:typst",
+                };
+                let vid = id.clone().unwrap_or_else(|| format!("math-{block_index}"));
+                outline.push(OutlineItem {
+                    block_index,
+                    kind_icon: "∑".to_owned(),
+                    label: id.clone().unwrap_or_else(|| "Công thức toán".to_owned()),
+                    slide_index: None,
+                });
+                blocks.push(render_visual_or_err(
+                    block_index,
+                    raw_source,
+                    vid,
+                    kind,
+                    None,
+                    render_math(body, *syntax, true, &theme),
+                ));
+            }
+            Block::Slide(slide) => {
+                let slide_index = slides
+                    .iter()
+                    .position(|s| s.id == slide.id)
+                    .unwrap_or(0);
+                let title = slides
+                    .get(slide_index)
+                    .map(|s| s.title.clone())
+                    .or_else(|| slide.title.clone())
+                    .unwrap_or_else(|| slide.id.clone());
+                outline.push(OutlineItem {
+                    block_index,
+                    kind_icon: "🎞".to_owned(),
+                    label: format!("Slide {}: {}", slide_index + 1, title),
+                    slide_index: Some(slide_index),
+                });
+                blocks.push(RenderedBlock::SlideRef {
+                    block_index,
+                    raw_source,
+                    slide_index,
+                    title,
+                    layout: slide.layout.clone(),
+                });
+            }
+            Block::CodeBlock { lang, body, .. } => blocks.push(RenderedBlock::Code {
+                block_index,
+                raw_source,
+                lang: lang.clone(),
+                body: body.clone(),
+            }),
+            Block::ThematicBreak { .. } => blocks.push(RenderedBlock::ThematicBreak {
+                block_index,
+                raw_source,
+            }),
+        }
+    }
+
+    let title = doc
+        .frontmatter
+        .title
+        .clone()
+        .or_else(|| {
+            blocks.iter().find_map(|b| match b {
+                RenderedBlock::Heading { level: 1, text, .. } => Some(text.clone()),
+                _ => None,
+            })
+        })
+        .unwrap_or_else(|| "Tài liệu .demen".to_owned());
+
+    let block_count = blocks.len();
+    let slide_count = slides.len();
+
+    Ok(DocumentSnapshot {
+        title,
+        blocks,
+        outline,
+        slides,
+        diagnostics: eval.diagnostics,
+        sheet_count,
+        slide_count,
+        block_count,
+    })
+}
+
+fn render_visual_or_err(
+    block_index: usize,
+    raw_source: String,
+    id: String,
+    kind: &str,
+    title: Option<String>,
+    res: Result<dw_doc::RenderedVisual, dw_doc::DocError>,
+) -> RenderedBlock {
+    match res {
+        Ok(v) => RenderedBlock::Visual {
+            block_index,
+            raw_source,
+            id,
+            kind: kind.to_owned(),
+            title,
+            svg: v.svg,
+            width: v.width,
+            height: v.height,
+            error: None,
+        },
+        Err(e) => RenderedBlock::Visual {
+            block_index,
+            raw_source,
+            id,
+            kind: kind.to_owned(),
+            title,
+            svg: String::new(),
+            width: 0.0,
+            height: 0.0,
+            error: Some(e.to_string()),
+        },
+    }
+}
+
+/// Opens a `.demen` (or `.md`) file from disk and builds its evaluated snapshot.
+pub fn open_demen_file(path: &Path, dark: bool) -> Result<(DemenContainer, DocumentSnapshot), String> {
+    let container = open_file(path).map_err(|e| e.to_string())?;
+    let snapshot = evaluate_and_render(&container.source, dark)?;
+    Ok((container, snapshot))
+}
+
+/// Saves a `.demen` container atomically using the requested storage policy.
+pub fn save_demen_file(
+    path: &Path,
+    container: &DemenContainer,
+    policy: StoragePolicy,
+) -> Result<StorageMode, String> {
+    save_file(path, container, policy).map_err(|e| e.to_string())
+}
+
+/// Applies a surgical cell edit and immediately returns `(updated_source, snapshot)`.
+pub fn edit_cell_and_render(
+    source: &str,
+    sheet_id: &str,
+    row_1based: usize,
+    col_0based: usize,
+    new_raw: &str,
+    dark: bool,
+) -> Result<(String, DocumentSnapshot), String> {
+    let updated =
+        edit_sheet_cell(source, sheet_id, row_1based, col_0based, new_raw).map_err(|e| e.to_string())?;
+    let snapshot = evaluate_and_render(&updated, dark)?;
+    Ok((updated, snapshot))
+}
+
+/// Imports `.xlsx`, `.docx`, `.pptx`, `.csv`, `.tsv`, or `.demen` into a fresh container + snapshot.
+pub fn import_office_to_demen(
+    path: &Path,
+    dark: bool,
+) -> Result<(DemenContainer, DocumentSnapshot), String> {
+    let source = import_file_to_demen(path).map_err(|e| e.to_string())?;
+    let container = DemenContainer::from_source(&source);
+    let snapshot = evaluate_and_render(&container.source, dark)?;
+    Ok((container, snapshot))
+}
+
+/// Exports `.demen` source to `.pdf`, `.html`, `.docx`, `.xlsx`, or `.pptx` on disk.
+pub fn export_demen_to_path(
+    source: &str,
+    format: DemenExportFormat,
+    out_path: &Path,
+    dark: bool,
+) -> Result<String, String> {
+    let doc = parse(source).map_err(|e| e.to_string())?;
+    let eval = evaluate(&doc);
+    let theme = if dark {
+        RenderTheme::dark()
+    } else {
+        RenderTheme::light()
+    };
+    export_document_to_path(&doc, &eval, format, &theme, out_path).map_err(|e| e.to_string())?;
+    Ok(out_path.to_string_lossy().into_owned())
+}
+
+/// Converts pasted Excel TSV / Word HTML into a `.demen` block and appends it to `source`.
+pub fn smart_paste_append(
+    source: &str,
+    pasted: &str,
+    sheet_id: &str,
+    dark: bool,
+) -> Result<(String, DocumentSnapshot), String> {
+    let block = smart_paste_to_demen(pasted, sheet_id);
+    if block.is_empty() {
+        return Err("Nội dung dán trống.".to_owned());
+    }
+    let sep = if source.trim().is_empty() || source.ends_with("\n\n") {
+        ""
+    } else if source.ends_with('\n') {
+        "\n"
+    } else {
+        "\n\n"
+    };
+    let updated = format!("{source}{sep}{block}\n");
+    let snapshot = evaluate_and_render(&updated, dark)?;
+    Ok((updated, snapshot))
+}
+
+/// Extracts an evaluated sheet as Excel-ready TSV (preserving formulas when `include_formulas` is true).
+pub fn copy_sheet_as_tsv(
+    source: &str,
+    sheet_id: &str,
+    include_formulas: bool,
+) -> Result<String, String> {
+    let doc = parse(source).map_err(|e| e.to_string())?;
+    let eval = evaluate(&doc);
+    let sheet = eval
+        .sheet(sheet_id)
+        .ok_or_else(|| format!("Không tìm thấy bảng `{sheet_id}`."))?;
+    Ok(sheet_to_tsv(sheet, include_formulas))
+}

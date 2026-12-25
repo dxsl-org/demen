@@ -1,0 +1,38 @@
+[workspace]
+resolver = "3"
+members = ["crates/dw-doc", "crates/dw-ui"]
+exclude = ["vendor/lipos"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.99"
+license = "UNLICENSED"
+
+[workspace.dependencies]
+dw-doc = { path = "crates/dw-doc" }
+
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+thiserror = "2.0.21"
+regex = "1.13.1"
+sha2 = "0.11.1"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+
+lipos = { git = "https://github.com/dxsl-org/lipos.git", features = ["std", "color-glyphs", "svg"] }
+lipos-winit = { git = "https://github.com/dxsl-org/lipos.git" }
+lipos-fonts = { git = "https://github.com/dxsl-org/lipos.git" }
+lipos-designs = { git = "https://github.com/dxsl-org/lipos.git" }
+
+[patch."https://github.com/dxsl-org/lipos.git"]
+lipos = { path = "vendor/lipos/libs/lipos" }
+lipos-winit = { path = "vendor/lipos/libs/lipos-winit" }
+lipos-fonts = { path = "vendor/lipos/libs/lipos-fonts" }
+lipos-designs = { path = "vendor/lipos/libs/lipos-designs" }
+lipos-text = { path = "vendor/lipos/libs/lipos-text" }
+lipos-raster = { path = "vendor/lipos/libs/lipos-raster" }
+lipos-macros = { path = "vendor/lipos/libs/lipos-macros" }
+
+[profile.dev.package."*"]
+opt-level = 1

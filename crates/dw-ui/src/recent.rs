@@ -1,0 +1,77 @@
+//! Lightweight offline JSON persistence for recently opened `.demen` documents.
+
+use std::path::{Path, PathBuf};
+
+const MAX_RECENT: usize = 12;
+
+/// Returns the default config file path for Demen's recent-files list.
+pub fn default_recent_file() -> Option<PathBuf> {
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        return Some(PathBuf::from(appdata).join("demen").join("recent.json"));
+    }
+    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
+        return Some(PathBuf::from(xdg).join("demen").join("recent.json"));
+    }
+    std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config").join("demen").join("recent.json"))
+}
+
+/// Loads up to 12 recent document paths from `path`, ignoring missing or corrupt files.
+pub fn load_recent_from(path: &Path) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(mut list) = serde_json::from_str::<Vec<String>>(&text) else {
+        return Vec::new();
+    };
+    list.truncate(MAX_RECENT);
+    list
+}
+
+/// Persists `paths` (truncated to 12 entries) cleanly as JSON.
+pub fn save_recent_to(path: &Path, paths: &[String]) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let slice = if paths.len() > MAX_RECENT {
+        &paths[..MAX_RECENT]
+    } else {
+        paths
+    };
+    if let Ok(json) = serde_json::to_string_pretty(slice) {
+        let _ = std::fs::write(path, json);
+    }
+}
+
+/// Inserts `doc_path` at the front of `config_file` and returns the updated list.
+pub fn record_recent_in(config_file: &Path, doc_path: &Path) -> Vec<String> {
+    let entry = doc_path.to_string_lossy().into_owned();
+    let mut items = load_recent_from(config_file);
+    items.retain(|existing| !same_path(existing, &entry));
+    items.insert(0, entry);
+    items.truncate(MAX_RECENT);
+    save_recent_to(config_file, &items);
+    items
+}
+
+/// Loads recent paths from the user's default Demen config directory.
+pub fn load_recent_paths() -> Vec<String> {
+    default_recent_file()
+        .map(|p| load_recent_from(&p))
+        .unwrap_or_default()
+}
+
+/// Records `doc_path` into the user's default recent-files list.
+pub fn record_recent_path(doc_path: &Path) -> Vec<String> {
+    match default_recent_file() {
+        Some(cfg) => record_recent_in(&cfg, doc_path),
+        None => vec![doc_path.to_string_lossy().into_owned()],
+    }
+}
+
+fn same_path(a: &str, b: &str) -> bool {
+    if cfg!(windows) {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a == b
+    }
+}
