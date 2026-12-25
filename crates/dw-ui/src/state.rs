@@ -278,7 +278,7 @@ impl UiState {
 
         let state = Self {
             bridge,
-            appearance: Signal::new(AppearancePreset::LiposLight),
+            appearance: Signal::new(AppearancePreset::CellosLight),
             system_palette: Signal::new(SystemPalette::Light),
             toast_message: Signal::new(String::new()),
             toast_is_error: Signal::new(false),

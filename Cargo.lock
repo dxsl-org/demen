@@ -970,7 +970,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -2290,7 +2290,7 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "lipos"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "ab_glyph_rasterizer",
  "libm",
@@ -2303,22 +2303,22 @@ dependencies = [
 
 [[package]]
 name = "lipos-compiler"
-version = "0.4.0"
+version = "0.5.0"
 
 [[package]]
 name = "lipos-designs"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "lipos",
 ]
 
 [[package]]
 name = "lipos-fonts"
-version = "0.4.0"
+version = "0.5.0"
 
 [[package]]
 name = "lipos-macros"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "lipos-compiler",
  "syn 2.0.119",
@@ -2326,11 +2326,11 @@ dependencies = [
 
 [[package]]
 name = "lipos-raster"
-version = "0.4.0"
+version = "0.5.0"
 
 [[package]]
 name = "lipos-text"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "ab_glyph",
  "ab_glyph_rasterizer",
@@ -2348,7 +2348,7 @@ dependencies = [
 
 [[package]]
 name = "lipos-winit"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -2926,7 +2926,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "54a351c59c9045dfd196da7bc84279dbe6d891c2fc0bb19b988de169dd60f1c9"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]

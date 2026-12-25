@@ -21,27 +21,31 @@ fn make_harness(state: &UiState) -> Harness {
 }
 
 #[test]
-fn launches_into_editorial_document_and_switches_lipos_paper_dark_designs() {
+fn launches_into_editorial_document_and_switches_cellos_and_paper_designs() {
     let state = UiState::new(None);
     assert_eq!(*state.doc_view_mode.get(), DocViewMode::Document);
-    assert_eq!(*state.appearance.get(), AppearancePreset::LiposLight);
+    assert_eq!(*state.appearance.get(), AppearancePreset::CellosLight);
     assert!(state.doc_blocks.get().len() >= 5);
     assert!(!state.doc_slides.get().is_empty());
     assert!(state.doc_diagnostics.get().is_empty());
 
     let mut h = make_harness(&state);
-    state.set_appearance(AppearancePreset::LiposLight);
-    let lipos_light = h.frame();
+    state.set_appearance(AppearancePreset::CellosLight);
+    let cellos_light = h.frame();
 
-    state.set_appearance(AppearancePreset::Paper);
-    let paper_frame = h.frame();
+    state.set_appearance(AppearancePreset::PaperLight);
+    let paper_light = h.frame();
 
-    state.set_appearance(AppearancePreset::LiposDark);
-    let lipos_dark = h.frame();
+    state.set_appearance(AppearancePreset::PaperDark);
+    let paper_dark = h.frame();
 
-    assert_ne!(lipos_light, paper_frame);
-    assert_ne!(lipos_light, lipos_dark);
-    assert_ne!(paper_frame, lipos_dark);
+    state.set_appearance(AppearancePreset::CellosDark);
+    let cellos_dark = h.frame();
+
+    assert_ne!(cellos_light, paper_light);
+    assert_ne!(paper_light, paper_dark);
+    assert_ne!(cellos_light, cellos_dark);
+    assert_ne!(paper_dark, cellos_dark);
 }
 
 #[test]
