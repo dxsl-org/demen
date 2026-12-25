@@ -302,3 +302,117 @@ fn storage_save_drag_drop_recent_clipboard_and_exports_round_trip() {
     assert!(state.tabs_model.get().len() >= 3);
     let _ = h.frame();
 }
+
+#[test]
+fn embedded_zip_images_and_clipboard_png_render_save_reopen_and_export_html() {
+    let state = UiState::new(None);
+    let mut h = make_harness(&state);
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    // 1. Create a real PNG via dw_doc::encode_bgra_to_png and insert via API + clipboard Bitmap
+    let mut raw_bgra = Vec::with_capacity(4 * 4 * 4);
+    for _ in 0..16 {
+        raw_bgra.extend_from_slice(&[90, 140, 220, 255]);
+    }
+    let png = dw_doc::encode_bgra_to_png(4, 4, &raw_bgra).expect("encode png");
+
+    let rel1 = state
+        .insert_image_bytes("Biểu đồ tăng trưởng.png", "Biểu đồ", png.clone())
+        .expect("insert png bytes");
+    assert!(rel1.starts_with("assets/"));
+    assert!(state.resolve_asset_bitmap(&rel1).is_some());
+    assert_eq!(*state.doc_asset_count.get(), 1);
+    assert_eq!(*state.doc_storage_mode.get(), StorageMode::CompressedZip);
+
+    // Clipboard image paste
+    let bmp = lipos::prelude::Bitmap::from_bgra(4, 4, raw_bgra).expect("bitmap");
+    assert!(state.paste_clipboard_image(&bmp));
+    assert_eq!(*state.doc_asset_count.get(), 2);
+
+    // Drag & drop an external PNG file
+    let drop_png = dir.path().join("photo.png");
+    std::fs::write(&drop_png, &png).expect("write drop png");
+    state.handle_dropped_files(vec![drop_png.to_string_lossy().into_owned()]);
+    assert_eq!(*state.doc_asset_count.get(), 3);
+
+    // Render Document view with inline Markdown image_resolver + Slides view with embedded PNG
+    let _doc_frame = h.frame();
+    state.doc_view_mode.set(DocViewMode::Slides);
+    let _slide_frame = h.frame();
+
+    // Save as `.demen` ZIP even when policy is PlainText (safety fallback packs ZIP with assets!)
+    let saved_zip = dir.path().join("with-images.demen");
+    state.set_storage_policy(StoragePolicy::PlainText);
+    state.save_to_path(saved_zip.to_string_lossy().into_owned());
+    assert_eq!(*state.doc_storage_mode.get(), StorageMode::CompressedZip);
+
+    // Export HTML document and verify embedded base64 PNG appears
+    let html_out = dir.path().join("doc-with-images.html");
+    state.export_to_path(
+        DemenExportFormat::HtmlDoc,
+        html_out.to_string_lossy().into_owned(),
+    );
+    let html_text = std::fs::read_to_string(&html_out).expect("read html");
+    assert!(html_text.contains("data:image/png;base64,"));
+
+    // Close & reopen saved `.demen` ZIP and verify assets restore cleanly
+    let cur_id = *state.active_tab_id.get();
+    state.close_tab(cur_id);
+    state.open_file_in_tab(saved_zip.to_string_lossy().into_owned());
+    assert_eq!(*state.doc_storage_mode.get(), StorageMode::CompressedZip);
+    assert_eq!(*state.doc_asset_count.get(), 3);
+    assert!(state.resolve_asset_bitmap(&rel1).is_some());
+    let _ = h.frame();
+}
+
+#[test]
+fn fullscreen_slide_presentation_and_keyboard_navigation_work() {
+    use lipos::prelude::KeyCode;
+
+    let state = UiState::new(None);
+    state.new_tab_from_template(DocTemplate::SlideDeck);
+    assert_eq!(*state.doc_view_mode.get(), DocViewMode::Slides);
+    assert!(state.doc_slides.get().len() >= 2);
+    assert_eq!(*state.doc_active_slide.get(), 0);
+
+    let mut h = make_harness(&state);
+    let normal_slide_frame = h.frame();
+
+    // Enter fullscreen presentation mode -> hides chrome and fills viewport cleanly
+    state.enter_slide_fullscreen();
+    assert!(*state.slide_presentation_fullscreen.get());
+    let fullscreen_frame_0 = h.frame();
+    assert_ne!(normal_slide_frame, fullscreen_frame_0);
+
+    // Arrow Right / Left / End / Home / N / Escape via ShortcutArea + Harness::press
+    h.press(KeyCode::Right);
+    assert_eq!(*state.doc_active_slide.get(), 1);
+    let fullscreen_frame_1 = h.frame();
+    assert_ne!(fullscreen_frame_0, fullscreen_frame_1);
+
+    h.press(KeyCode::Left);
+    assert_eq!(*state.doc_active_slide.get(), 0);
+
+    h.press(KeyCode::Space);
+    assert_eq!(*state.doc_active_slide.get(), 1);
+
+    h.press(KeyCode::Home);
+    assert_eq!(*state.doc_active_slide.get(), 0);
+
+    h.press(KeyCode::End);
+    assert_eq!(*state.doc_active_slide.get(), 1);
+
+    // Toggle notes with 'n'
+    let before_notes = *state.doc_show_notes.get();
+    h.press(KeyCode::Char('n'));
+    assert_ne!(*state.doc_show_notes.get(), before_notes);
+
+    // Escape exits fullscreen back to normal Slides view, second Escape returns to Document mode
+    h.press(KeyCode::Escape);
+    assert!(!*state.slide_presentation_fullscreen.get());
+    let _ = h.frame();
+
+    h.press(KeyCode::Escape);
+    assert_eq!(*state.doc_view_mode.get(), DocViewMode::Document);
+    let _ = h.frame();
+}

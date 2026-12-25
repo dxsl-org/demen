@@ -404,10 +404,13 @@ fn doc_block_item(state: UiState, block: Signal<UiDocBlock>) -> impl IntoNode {
             raw_source,
             text,
         } => {
+            let st_img = state.clone();
             let content = FlexBox::column()
                 .width(Length::Fill)
                 .hug()
-                .child(Markdown::new(text));
+                .child(Markdown::new(text).image_resolver(move |src| {
+                    Value::constant(st_img.resolve_asset_bitmap(src))
+                }));
             FlexBox::column().width(Length::Fill).hug().child(selectable_block(
                 &state,
                 block_index,

@@ -1,4 +1,5 @@
 //! Self-contained HTML5 exports for `.demen` documents and 16:9 interactive slide decks.
+use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use crate::ast::{Block, DemenDocument, MathSyntax};
@@ -7,13 +8,27 @@ use crate::render::{
     RenderTheme, chart::render_chart, diagram::render_diagram, math::render_math,
     plot::render_plot, xml_esc,
 };
-use crate::slides::{project_slides, render_slide_svg, resolve_inline_text};
+use crate::slides::{
+    extract_markdown_images, project_slides, render_slide_svg_with_assets, resolve_inline_text,
+};
+use crate::storage::{encode_base64, lookup_asset, mime_for_asset_path};
 
 /// Exports a `.demen` document into a standalone single-file HTML5 document with a theme toggle.
 pub fn export_html_document(
     doc: &DemenDocument,
     eval: &EvaluatedDocument,
     theme: &RenderTheme,
+) -> String {
+    let empty = BTreeMap::new();
+    export_html_document_with_assets(doc, eval, theme, &empty)
+}
+
+/// Exports a `.demen` document into a standalone HTML5 document with embedded ZIP image data URIs.
+pub fn export_html_document_with_assets(
+    doc: &DemenDocument,
+    eval: &EvaluatedDocument,
+    theme: &RenderTheme,
+    assets: &BTreeMap<String, Vec<u8>>,
 ) -> String {
     let title = doc.frontmatter.title.as_deref().unwrap_or("Tài liệu .demen");
     let mut body = String::with_capacity(8192);
@@ -36,7 +51,28 @@ pub fn export_html_document(
             }
             Block::Paragraph { inlines, .. } => {
                 let text = resolve_inline_text(inlines, eval);
-                let _ = writeln!(body, "<p>{}</p>", xml_esc(&text));
+                let (imgs, stripped) = extract_markdown_images(&text);
+                if !stripped.trim().is_empty() {
+                    let _ = writeln!(body, "<p>{}</p>", xml_esc(stripped.trim()));
+                }
+                for (alt, target) in imgs {
+                    if let Some((key, data)) = lookup_asset(assets, &target) {
+                        let mime = mime_for_asset_path(key);
+                        let b64 = encode_base64(data);
+                        let cap = if alt.is_empty() {
+                            String::new()
+                        } else {
+                            format!("<figcaption>{}</figcaption>", xml_esc(&alt))
+                        };
+                        let _ = writeln!(
+                            body,
+                            "<figure class=\"visual\"><img src=\"data:{mime};base64,{b64}\" alt=\"{}\" style=\"max-width:100%;height:auto;border-radius:6px;\"/>{cap}</figure>",
+                            xml_esc(&alt)
+                        );
+                    } else {
+                        let _ = writeln!(body, "<p>[Ảnh: {} ({})]</p>", xml_esc(&alt), xml_esc(&target));
+                    }
+                }
             }
             Block::Sheet(sheet) => {
                 if let Some(ev) = eval.sheet(&sheet.id) {
@@ -153,13 +189,24 @@ pub fn export_html_slides(
     eval: &EvaluatedDocument,
     theme: &RenderTheme,
 ) -> String {
+    let empty = BTreeMap::new();
+    export_html_slides_with_assets(doc, eval, theme, &empty)
+}
+
+/// Exports projected `.demen` slides into a 16:9 HTML presentation deck with embedded ZIP image data URIs.
+pub fn export_html_slides_with_assets(
+    doc: &DemenDocument,
+    eval: &EvaluatedDocument,
+    theme: &RenderTheme,
+    assets: &BTreeMap<String, Vec<u8>>,
+) -> String {
     let title = doc.frontmatter.title.as_deref().unwrap_or("Trình chiếu .demen");
     let slides = project_slides(doc, eval);
     let total = slides.len().max(1);
 
     let mut sections = String::with_capacity(8192);
     for (idx, slide) in slides.iter().enumerate() {
-        let vis = render_slide_svg(slide, idx, slides.len(), eval, theme);
+        let vis = render_slide_svg_with_assets(slide, idx, slides.len(), eval, theme, assets);
         let active = if idx == 0 { " active" } else { "" };
         let notes = slide
             .notes

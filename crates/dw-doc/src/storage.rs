@@ -301,3 +301,111 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), DocError> {
     }
     Ok(())
 }
+
+/// Inserts image/binary `bytes` into `assets` using a sanitized unique `assets/<name>` key
+/// and returns that relative path for embedding in `.demen` Markdown (`![alt](assets/...)`).
+pub fn add_asset(
+    assets: &mut BTreeMap<String, Vec<u8>>,
+    suggested_name: &str,
+    bytes: Vec<u8>,
+) -> String {
+    let raw_file = Path::new(suggested_name)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("image.png");
+    let (raw_stem, raw_ext) = match raw_file.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() && !e.is_empty() => (s, e),
+        _ => (raw_file, "png"),
+    };
+
+    let stem = sanitize_asset_token(raw_stem, "image");
+    let ext = sanitize_asset_token(raw_ext, "png").to_ascii_lowercase();
+
+    let mut candidate = format!("assets/{stem}.{ext}");
+    let mut counter = 2usize;
+    while assets.contains_key(&candidate) {
+        candidate = format!("assets/{stem}-{counter}.{ext}");
+        counter += 1;
+    }
+    assets.insert(candidate.clone(), bytes);
+    candidate
+}
+
+/// Returns the MIME content type for an embedded `.demen` asset path.
+pub fn mime_for_asset_path(path: &str) -> &'static str {
+    let lower = path.to_ascii_lowercase();
+    if lower.ends_with(".png") {
+        "image/png"
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        "image/jpeg"
+    } else if lower.ends_with(".webp") {
+        "image/webp"
+    } else if lower.ends_with(".svg") {
+        "image/svg+xml"
+    } else {
+        "application/octet-stream"
+    }
+}
+
+/// Pure-Rust RFC-4648 base64 encoder for embedding ZIP assets as HTML/SVG data URIs.
+pub fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0];
+        let b1 = *chunk.get(1).unwrap_or(&0);
+        let b2 = *chunk.get(2).unwrap_or(&0);
+        let n = ((b0 as u32) << 16) | ((b1 as u32) << 8) | (b2 as u32);
+        out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((n >> 6) & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(n & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+/// Looks up an embedded asset by exact key or relative `assets/...` key.
+pub(crate) fn lookup_asset<'a>(
+    assets: &'a BTreeMap<String, Vec<u8>>,
+    target: &str,
+) -> Option<(&'a str, &'a [u8])> {
+    let trimmed = target.trim().trim_start_matches("./");
+    if let Some((k, v)) = assets.get_key_value(trimmed) {
+        return Some((k.as_str(), v.as_slice()));
+    }
+    if !trimmed.starts_with("assets/") {
+        let prefixed = format!("assets/{trimmed}");
+        if let Some((k, v)) = assets.get_key_value(&prefixed) {
+            return Some((k.as_str(), v.as_slice()));
+        }
+    }
+    None
+}
+
+fn sanitize_asset_token(input: &str, fallback: &str) -> String {
+    let mut out = String::new();
+    let mut last_dash = false;
+    for ch in input.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            out.push(ch);
+            last_dash = false;
+        } else if !out.is_empty() && !last_dash {
+            out.push('-');
+            last_dash = true;
+        }
+    }
+    let trimmed = out.trim_matches('-');
+    if trimmed.is_empty() {
+        fallback.to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}

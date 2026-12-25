@@ -79,3 +79,42 @@ fn projects_slides_resolves_inlines_and_rasterizes_16_9_bgra() {
     assert_eq!(bgra.len(), (w as usize) * (h as usize) * 4);
     assert!(bgra.iter().any(|&b| b != 0));
 }
+
+#[test]
+fn embeds_zip_png_asset_into_slide_svg_and_rasterizes_cleanly() {
+    use std::collections::BTreeMap;
+    use dw_doc::{add_asset, encode_bgra_to_png, render_slide_svg_with_assets};
+
+    // Build a solid 8x8 BGRA image and encode to PNG
+    let mut raw_bgra = Vec::with_capacity(8 * 8 * 4);
+    for _ in 0..64 {
+        raw_bgra.extend_from_slice(&[210, 106, 94, 255]);
+    }
+    let png = encode_bgra_to_png(8, 8, &raw_bgra).expect("encode png");
+    assert!(png.starts_with(b"\x89PNG"));
+
+    let mut assets = BTreeMap::new();
+    let asset_path = add_asset(&mut assets, "C:/tmp/My Photo!.PNG", png);
+    assert_eq!(asset_path, "assets/My-Photo.png");
+
+    let src = format!(
+        ":::slide {{#slide:img-demo title=\"Ảnh minh họa\"}}\n- Xem hình đính kèm bên phải.\n\n![Ảnh báo cáo]({asset_path})\n:::\n"
+    );
+    let doc = parse(&src).expect("parse ok");
+    let eval = evaluate(&doc);
+    let slides = project_slides(&doc, &eval);
+    assert_eq!(slides.len(), 1);
+
+    let vis = render_slide_svg_with_assets(
+        &slides[0],
+        0,
+        slides.len(),
+        &eval,
+        &RenderTheme::light(),
+        &assets,
+    );
+    assert!(vis.svg.contains("data:image/png;base64,"));
+    let (w, h, bgra) = rasterize_svg_to_bgra(&vis.svg, 1.0).expect("rasterize slide with png");
+    assert_eq!((w, h), (960, 540));
+    assert_eq!(bgra.len(), 960 * 540 * 4);
+}

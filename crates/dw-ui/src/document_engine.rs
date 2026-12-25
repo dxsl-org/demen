@@ -1,15 +1,17 @@
-//! Offline engine bridging `dw-doc` parsing, formula evaluation, vector rendering,
+//! Offline engine bridging `dw-doc` parsing, formula evaluation, vector + image rendering,
 //! structural edits, and Office interop for Demen UI.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use dw_doc::{
     Block, CellVal, DemenContainer, DemenExportFormat, Diagnostic, MathSyntax, RenderTheme,
-    StorageMode, StoragePolicy, edit_sheet_cell, evaluate, export_document_to_path,
-    import_file_to_demen, open_file, parse, project_slides, render_chart, render_diagram,
-    render_math, render_plot, render_slide_svg, resolve_inline_text, save_file, sheet_to_tsv,
-    smart_paste_to_demen,
+    StorageMode, StoragePolicy, edit_sheet_cell, evaluate, export_document_to_path_with_assets,
+    import_file_to_demen, open_file, parse, project_slides, rasterize_svg_to_bgra, render_chart,
+    render_diagram, render_math, render_plot, render_slide_svg_with_assets, resolve_inline_text,
+    save_file, sheet_to_tsv, smart_paste_to_demen,
 };
+use lipos::prelude::Bitmap;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SheetCellView {
@@ -105,6 +107,17 @@ pub struct DocumentSnapshot {
     pub block_count: usize,
 }
 
+/// Decodes an embedded `.demen` ZIP image asset (PNG, JPEG, WebP, or SVG) into a Lipos `Bitmap`.
+pub fn decode_asset_bitmap(asset_path: &str, bytes: &[u8]) -> Option<Bitmap> {
+    let lower = asset_path.to_ascii_lowercase();
+    if lower.ends_with(".svg") {
+        let svg = std::str::from_utf8(bytes).ok()?;
+        let (w, h, bgra) = rasterize_svg_to_bgra(svg, 1.5).ok()?;
+        return Bitmap::from_bgra(w, h, bgra);
+    }
+    Bitmap::decode(bytes).ok()
+}
+
 fn slice_span(source: &str, start: usize, end: usize) -> String {
     source
         .get(start..end)
@@ -113,7 +126,11 @@ fn slice_span(source: &str, start: usize, end: usize) -> String {
 }
 
 /// Parses, evaluates formulas + inline expressions, and renders SVG blocks + 16:9 slides.
-pub fn evaluate_and_render(source: &str, dark: bool) -> Result<DocumentSnapshot, String> {
+pub fn evaluate_and_render(
+    source: &str,
+    assets: &BTreeMap<String, Vec<u8>>,
+    dark: bool,
+) -> Result<DocumentSnapshot, String> {
     let doc = parse(source).map_err(|e| e.to_string())?;
     let eval = evaluate(&doc);
     let theme = if dark {
@@ -128,7 +145,7 @@ pub fn evaluate_and_render(source: &str, dark: bool) -> Result<DocumentSnapshot,
         .iter()
         .enumerate()
         .map(|(index, slide)| {
-            let vis = render_slide_svg(slide, index, total_slides, &eval, &theme);
+            let vis = render_slide_svg_with_assets(slide, index, total_slides, &eval, &theme, assets);
             SlideRenderItem {
                 index,
                 id: slide.id.clone(),
@@ -181,11 +198,23 @@ pub fn evaluate_and_render(source: &str, dark: bool) -> Result<DocumentSnapshot,
                     slide_marker: *slide_marker,
                 });
             }
-            Block::Paragraph { inlines, .. } => blocks.push(RenderedBlock::Paragraph {
-                block_index,
-                raw_source,
-                text: resolve_inline_text(inlines, &eval),
-            }),
+            Block::Paragraph { inlines, .. } => {
+                let text = resolve_inline_text(inlines, &eval);
+                if let Some((alt, target)) = first_image_ref(&text) {
+                    let label = if alt.is_empty() { target } else { alt };
+                    outline.push(OutlineItem {
+                        block_index,
+                        kind_icon: "🖼".to_owned(),
+                        label,
+                        slide_index: None,
+                    });
+                }
+                blocks.push(RenderedBlock::Paragraph {
+                    block_index,
+                    raw_source,
+                    text,
+                });
+            }
             Block::Sheet(sheet) => {
                 sheet_count += 1;
                 if let Some(ev) = eval.sheet(&sheet.id) {
@@ -376,6 +405,17 @@ pub fn evaluate_and_render(source: &str, dark: bool) -> Result<DocumentSnapshot,
     })
 }
 
+fn first_image_ref(text: &str) -> Option<(String, String)> {
+    let open = text.find("![")?;
+    let after = &text[open + 2..];
+    let close_alt = after.find("](")?;
+    let alt = after[..close_alt].trim().to_owned();
+    let url_rest = &after[close_alt + 2..];
+    let close_url = url_rest.find(')')?;
+    let target = url_rest[..close_url].trim().to_owned();
+    (!target.is_empty()).then_some((alt, target))
+}
+
 fn render_visual_or_err(
     block_index: usize,
     raw_source: String,
@@ -413,7 +453,7 @@ fn render_visual_or_err(
 /// Opens a `.demen` (or `.md`) file from disk and builds its evaluated snapshot.
 pub fn open_demen_file(path: &Path, dark: bool) -> Result<(DemenContainer, DocumentSnapshot), String> {
     let container = open_file(path).map_err(|e| e.to_string())?;
-    let snapshot = evaluate_and_render(&container.source, dark)?;
+    let snapshot = evaluate_and_render(&container.source, &container.assets, dark)?;
     Ok((container, snapshot))
 }
 
@@ -429,6 +469,7 @@ pub fn save_demen_file(
 /// Applies a surgical cell edit and immediately returns `(updated_source, snapshot)`.
 pub fn edit_cell_and_render(
     source: &str,
+    assets: &BTreeMap<String, Vec<u8>>,
     sheet_id: &str,
     row_1based: usize,
     col_0based: usize,
@@ -437,7 +478,7 @@ pub fn edit_cell_and_render(
 ) -> Result<(String, DocumentSnapshot), String> {
     let updated =
         edit_sheet_cell(source, sheet_id, row_1based, col_0based, new_raw).map_err(|e| e.to_string())?;
-    let snapshot = evaluate_and_render(&updated, dark)?;
+    let snapshot = evaluate_and_render(&updated, assets, dark)?;
     Ok((updated, snapshot))
 }
 
@@ -448,13 +489,14 @@ pub fn import_office_to_demen(
 ) -> Result<(DemenContainer, DocumentSnapshot), String> {
     let source = import_file_to_demen(path).map_err(|e| e.to_string())?;
     let container = DemenContainer::from_source(&source);
-    let snapshot = evaluate_and_render(&container.source, dark)?;
+    let snapshot = evaluate_and_render(&container.source, &container.assets, dark)?;
     Ok((container, snapshot))
 }
 
-/// Exports `.demen` source to `.pdf`, `.html`, `.docx`, `.xlsx`, or `.pptx` on disk.
+/// Exports `.demen` source + embedded assets to `.pdf`, `.html`, `.docx`, `.xlsx`, or `.pptx` on disk.
 pub fn export_demen_to_path(
     source: &str,
+    assets: &BTreeMap<String, Vec<u8>>,
     format: DemenExportFormat,
     out_path: &Path,
     dark: bool,
@@ -466,13 +508,15 @@ pub fn export_demen_to_path(
     } else {
         RenderTheme::light()
     };
-    export_document_to_path(&doc, &eval, format, &theme, out_path).map_err(|e| e.to_string())?;
+    export_document_to_path_with_assets(&doc, &eval, format, &theme, assets, out_path)
+        .map_err(|e| e.to_string())?;
     Ok(out_path.to_string_lossy().into_owned())
 }
 
 /// Converts pasted Excel TSV / Word HTML into a `.demen` block and appends it to `source`.
 pub fn smart_paste_append(
     source: &str,
+    assets: &BTreeMap<String, Vec<u8>>,
     pasted: &str,
     sheet_id: &str,
     dark: bool,
@@ -489,7 +533,7 @@ pub fn smart_paste_append(
         "\n\n"
     };
     let updated = format!("{source}{sep}{block}\n");
-    let snapshot = evaluate_and_render(&updated, dark)?;
+    let snapshot = evaluate_and_render(&updated, assets, dark)?;
     Ok((updated, snapshot))
 }
 

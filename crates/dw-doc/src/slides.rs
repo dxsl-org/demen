@@ -1,5 +1,5 @@
 //! 16:9 slide projection (`:::slide` blocks and `{.slide}` headings) + SVG presentation cards.
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write;
 
 use serde::{Deserialize, Serialize};
@@ -10,6 +10,7 @@ use crate::render::{
     RenderTheme, RenderedVisual, chart::render_chart, diagram::render_diagram, math::render_math,
     plot::render_plot, truncate_chars, xml_esc,
 };
+use crate::storage::{encode_base64, lookup_asset, mime_for_asset_path};
 
 const SLIDE_W: f32 = 960.0;
 const SLIDE_H: f32 = 540.0;
@@ -130,13 +131,60 @@ pub fn project_slides(doc: &DemenDocument, eval: &EvaluatedDocument) -> Vec<Proj
     slides
 }
 
-/// Renders a single [`ProjectedSlide`] into a 16:9 (`960 x 540`) presentation SVG card.
+/// Extracts `![alt](target)` Markdown image references from `text` and returns
+/// `(images, text_without_image_tags)`.
+pub(crate) fn extract_markdown_images(text: &str) -> (Vec<(String, String)>, String) {
+    let mut images = Vec::new();
+    let mut stripped = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find("![") {
+        stripped.push_str(&rest[..open]);
+        let after_bang = &rest[open + 2..];
+        if let Some(close_alt) = after_bang.find("](")
+            && !after_bang[..close_alt].contains('\n')
+        {
+            let alt = &after_bang[..close_alt];
+            let after_paren = &after_bang[close_alt + 2..];
+            if let Some(close_url) = after_paren.find(')')
+                && !after_paren[..close_url].contains('\n')
+            {
+                let target = after_paren[..close_url].trim();
+                if !target.is_empty() {
+                    images.push((alt.trim().to_owned(), target.to_owned()));
+                    rest = &after_paren[close_url + 1..];
+                    continue;
+                }
+            }
+        }
+        stripped.push_str("![");
+        rest = after_bang;
+    }
+    stripped.push_str(rest);
+    (images, stripped)
+}
+
+/// Renders a single [`ProjectedSlide`] into a 16:9 (`960 x 540`) presentation SVG card
+/// with no external binary assets.
 pub fn render_slide_svg(
     slide: &ProjectedSlide,
     index_0based: usize,
     total: usize,
     eval: &EvaluatedDocument,
     theme: &RenderTheme,
+) -> RenderedVisual {
+    let empty = BTreeMap::new();
+    render_slide_svg_with_assets(slide, index_0based, total, eval, theme, &empty)
+}
+
+/// Renders a single [`ProjectedSlide`] into a 16:9 (`960 x 540`) presentation SVG card,
+/// embedding any matching `.demen` ZIP `assets/...` images as SVG data URIs.
+pub fn render_slide_svg_with_assets(
+    slide: &ProjectedSlide,
+    index_0based: usize,
+    total: usize,
+    eval: &EvaluatedDocument,
+    theme: &RenderTheme,
+    assets: &BTreeMap<String, Vec<u8>>,
 ) -> RenderedVisual {
     let mut svg = String::with_capacity(8192);
     let _ = writeln!(
@@ -170,15 +218,18 @@ pub fn render_slide_svg(
     );
 
     let (text_blocks, visual_blocks) = partition_blocks(&slide.blocks);
+    let slide_images = collect_slide_images(&text_blocks, eval, assets);
+    let has_text = has_non_empty_text(&text_blocks, eval);
+    let has_visual = !visual_blocks.is_empty() || !slide_images.is_empty();
     let use_split = (slide.layout.eq_ignore_ascii_case("split")
         || slide.layout.eq_ignore_ascii_case("two-col"))
-        || (!text_blocks.is_empty() && !visual_blocks.is_empty());
+        || (has_text && has_visual);
 
     let content_top = 94.0f64;
     let content_bottom = (SLIDE_H - 44.0) as f64;
     let content_h = content_bottom - content_top;
 
-    if use_split && !text_blocks.is_empty() && !visual_blocks.is_empty() {
+    if use_split && has_text && has_visual {
         draw_text_column(
             &mut svg,
             &text_blocks,
@@ -193,6 +244,7 @@ pub fn render_slide_svg(
         draw_visual_column(
             &mut svg,
             &visual_blocks,
+            &slide_images,
             index_0based,
             eval,
             theme,
@@ -201,7 +253,7 @@ pub fn render_slide_svg(
             444.0,
             content_h,
         );
-    } else if !text_blocks.is_empty() && visual_blocks.is_empty() {
+    } else if has_text && !has_visual {
         draw_text_column(
             &mut svg,
             &text_blocks,
@@ -213,10 +265,11 @@ pub fn render_slide_svg(
             content_bottom,
             82,
         );
-    } else if text_blocks.is_empty() && !visual_blocks.is_empty() {
+    } else if !has_text && has_visual {
         draw_visual_column(
             &mut svg,
             &visual_blocks,
+            &slide_images,
             index_0based,
             eval,
             theme,
@@ -314,7 +367,8 @@ fn draw_text_column(
             }
             Block::Paragraph { inlines, .. } => {
                 let raw = resolve_inline_text(inlines, eval);
-                for para_line in raw.lines() {
+                let (_, stripped) = extract_markdown_images(&raw);
+                for para_line in stripped.lines() {
                     let trimmed = para_line.trim();
                     if trimmed.is_empty() {
                         continue;
@@ -374,10 +428,55 @@ fn draw_text_column(
     }
 }
 
+enum VisualSlot<'a> {
+    Block(&'a Block),
+    AssetImage {
+        alt: String,
+        mime: &'static str,
+        b64: String,
+    },
+}
+
+fn collect_slide_images(
+    text_blocks: &[&Block],
+    eval: &EvaluatedDocument,
+    assets: &BTreeMap<String, Vec<u8>>,
+) -> Vec<(String, &'static str, String)> {
+    if assets.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for b in text_blocks {
+        if let Block::Paragraph { inlines, .. } = b {
+            let raw = resolve_inline_text(inlines, eval);
+            let (imgs, _) = extract_markdown_images(&raw);
+            for (alt, target) in imgs {
+                if let Some((key, data)) = lookup_asset(assets, &target) {
+                    out.push((alt, mime_for_asset_path(key), encode_base64(data)));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn has_non_empty_text(text_blocks: &[&Block], eval: &EvaluatedDocument) -> bool {
+    text_blocks.iter().any(|b| match b {
+        Block::Heading { .. } | Block::CodeBlock { .. } => true,
+        Block::Paragraph { inlines, .. } => {
+            let raw = resolve_inline_text(inlines, eval);
+            let (_, stripped) = extract_markdown_images(&raw);
+            !stripped.trim().is_empty()
+        }
+        _ => false,
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_visual_column(
     svg: &mut String,
     blocks: &[&Block],
+    images: &[(String, &'static str, String)],
     slide_idx: usize,
     eval: &EvaluatedDocument,
     theme: &RenderTheme,
@@ -386,40 +485,80 @@ fn draw_visual_column(
     w: f64,
     h: f64,
 ) {
-    let count = blocks.len().min(2);
+    let mut slots: Vec<VisualSlot<'_>> = Vec::new();
+    for b in blocks {
+        slots.push(VisualSlot::Block(b));
+    }
+    for (alt, mime, b64) in images {
+        slots.push(VisualSlot::AssetImage {
+            alt: alt.clone(),
+            mime,
+            b64: b64.clone(),
+        });
+    }
+
+    let count = slots.len().min(2);
     if count == 0 {
         return;
     }
     let slot_gap = 12.0;
     let slot_h = (h - slot_gap * (count as f64 - 1.0)) / count as f64;
 
-    for (bi, block) in blocks.iter().take(count).enumerate() {
+    for (bi, slot) in slots.into_iter().take(count).enumerate() {
         let sy = y + bi as f64 * (slot_h + slot_gap);
-        match block {
-            Block::Sheet(sheet) => {
+        match slot {
+            VisualSlot::Block(Block::Sheet(sheet)) => {
                 draw_sheet_table_svg(svg, sheet, eval, theme, x, sy, w, slot_h);
             }
-            Block::Chart(c) => {
+            VisualSlot::Block(Block::Chart(c)) => {
                 if let Ok(vis) = render_chart(c, eval, theme) {
                     embed_nested_svg(svg, &vis, x, sy, w, slot_h, &format!("s{slide_idx}b{bi}-"));
                 }
             }
-            Block::Plot(p) => {
+            VisualSlot::Block(Block::Plot(p)) => {
                 if let Ok(vis) = render_plot(p, theme) {
                     embed_nested_svg(svg, &vis, x, sy, w, slot_h, &format!("s{slide_idx}b{bi}-"));
                 }
             }
-            Block::Diagram(d) => {
+            VisualSlot::Block(Block::Diagram(d)) => {
                 if let Ok(vis) = render_diagram(d, theme) {
                     embed_nested_svg(svg, &vis, x, sy, w, slot_h, &format!("s{slide_idx}b{bi}-"));
                 }
             }
-            Block::MathDisplay { syntax, body, .. } => {
+            VisualSlot::Block(Block::MathDisplay { syntax, body, .. }) => {
                 if let Ok(vis) = render_math(body, *syntax, true, theme) {
                     embed_nested_svg(svg, &vis, x, sy, w, slot_h, &format!("s{slide_idx}b{bi}-"));
                 }
             }
-            _ => {}
+            VisualSlot::Block(_) => {}
+            VisualSlot::AssetImage { alt, mime, b64 } => {
+                let caption_h = if alt.is_empty() { 0.0 } else { 20.0 };
+                let img_h = (slot_h - caption_h).max(40.0);
+                let _ = writeln!(
+                    svg,
+                    "  <rect x=\"{x:.1}\" y=\"{sy:.1}\" width=\"{w:.1}\" height=\"{img_h:.1}\" rx=\"6\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1\"/>",
+                    xml_esc(&theme.bg),
+                    xml_esc(&theme.grid)
+                );
+                let _ = writeln!(
+                    svg,
+                    "  <image href=\"data:{mime};base64,{b64}\" x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" preserveAspectRatio=\"xMidYMid meet\"/>",
+                    x + 6.0,
+                    sy + 6.0,
+                    (w - 12.0).max(20.0),
+                    (img_h - 12.0).max(20.0)
+                );
+                if !alt.is_empty() {
+                    let _ = writeln!(
+                        svg,
+                        "  <text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-size=\"11.5\" fill=\"{}\">{}</text>",
+                        x + w * 0.5,
+                        sy + img_h + 15.0,
+                        xml_esc(&theme.muted),
+                        xml_esc(&truncate_chars(&alt, 52))
+                    );
+                }
+            }
         }
     }
 }

@@ -4,7 +4,7 @@ members = ["crates/dw-doc", "crates/dw-ui"]
 exclude = ["vendor/lipos"]
 
 [workspace.package]
-version = "0.0.2"
+version = "0.0.3"
 edition = "2024"
 rust-version = "1.99"
 license = "UNLICENSED"
@@ -20,7 +20,7 @@ sha2 = "0.11.1"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 
-lipos = { git = "https://github.com/dxsl-org/lipos.git", features = ["std", "color-glyphs", "svg"] }
+lipos = { git = "https://github.com/dxsl-org/lipos.git", features = ["std", "color-glyphs", "svg", "image-decode", "image-webp"] }
 lipos-winit = { git = "https://github.com/dxsl-org/lipos.git" }
 lipos-fonts = { git = "https://github.com/dxsl-org/lipos.git" }
 lipos-designs = { git = "https://github.com/dxsl-org/lipos.git" }

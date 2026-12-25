@@ -39,7 +39,7 @@ pub fn root_view(state: &UiState) -> impl IntoNode {
         ));
 
     let s_drop = state.clone();
-    let root_col = FlexBox::column()
+    let office_col = FlexBox::column()
         .width(Length::Fill)
         .height(Length::Fill)
         .gap(0.0)
@@ -57,7 +57,19 @@ pub fn root_view(state: &UiState) -> impl IntoNode {
         .child(Divider::horizontal())
         .child(status_bar(state));
 
-    DropArea::new(root_col).on_drop(move |paths| {
+    let shell = FlexBox::column()
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .child(When::new(
+            state.slide_presentation_fullscreen.clone(),
+            slides::fullscreen_view(state),
+        ))
+        .child(When::new(
+            state.slide_presentation_fullscreen.map(|fs| !*fs),
+            office_col,
+        ));
+
+    DropArea::new(shell).on_drop(move |paths| {
         s_drop.handle_dropped_files(paths);
     })
 }

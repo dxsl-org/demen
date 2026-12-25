@@ -1,5 +1,5 @@
 //! Streamlined Office toolbar: primary actions (outline, view modes, undo/redo, save, search,
-//! direct OS clipboard paste, appearance preset) + compact quick-insert strip.
+//! direct OS clipboard image+text paste, appearance preset) + compact quick-insert strip with `+ Ảnh`.
 
 use lipos::prelude::*;
 use lipos::widgets::{Button, Divider, FlexBox, Text};
@@ -17,6 +17,7 @@ pub fn view(state: &UiState) -> impl IntoNode {
     let s_export = state.clone();
     let s_fmt = state.clone();
     let s_design = state.clone();
+    let s_img = state.clone();
 
     let mut mode_row = lipos::row![].gap(3.0).align_items(AlignItems::Center);
     for mode in DocViewMode::ALL {
@@ -50,7 +51,9 @@ pub fn view(state: &UiState) -> impl IntoNode {
             }
         }),
         Button::new("📋 Dán").on_clicked_cx(move |cx, _| {
-            if let Some(clip) = cx.platform().clipboard_text()
+            if let Some(bmp) = cx.platform().clipboard_image() {
+                s_paste.paste_clipboard_image(&bmp);
+            } else if let Some(clip) = cx.platform().clipboard_text()
                 && !clip.trim().is_empty()
             {
                 s_paste.paste_clipboard_text(&clip);
@@ -85,6 +88,11 @@ pub fn view(state: &UiState) -> impl IntoNode {
                 .on_clicked(move || st.insert_block(kind)),
         );
     }
+    insert_row = insert_row.child(
+        Button::new("+ Ảnh…")
+            .font_size(12.5)
+            .on_clicked(move || s_img.pick_insert_image()),
+    );
 
     FlexBox::column()
         .width(Length::Fill)

@@ -12,6 +12,7 @@ pub enum UiMsg {
     PickedOpen(Option<String>),
     PickedSave(Option<String>),
     PickedImport(Option<String>),
+    PickedImage(Option<String>),
     PickedExport(DemenExportFormat, Option<String>),
     Toast { message: String, is_error: bool },
 }

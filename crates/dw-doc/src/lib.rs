@@ -33,7 +33,8 @@ pub use format::{FormatSpec, format_value};
 pub use interop::{
     DemenExportFormat,
     clipboard::{sheet_to_html_table, sheet_to_tsv, smart_paste_to_demen},
-    export_document, export_document_to_path,
+    export_document, export_document_to_path, export_document_to_path_with_assets,
+    export_document_with_assets,
     import::{
         import_csv_to_demen, import_docx_bytes_to_demen, import_file_to_demen,
         import_pptx_bytes_to_demen, import_xlsx_bytes_to_demen,
@@ -42,13 +43,16 @@ pub use interop::{
 pub use parser::{normalize_id, parse};
 pub use render::{
     RenderTheme, RenderedVisual, chart::render_chart, diagram::render_diagram,
-    latex::latex_to_typst, math::render_math, plot::render_plot, rasterize_svg_to_bgra,
-    rasterize_svg_to_png, rasterize_svg_to_png_300dpi,
+    encode_bgra_to_png, latex::latex_to_typst, math::render_math, plot::render_plot,
+    rasterize_svg_to_bgra, rasterize_svg_to_png, rasterize_svg_to_png_300dpi,
 };
-pub use slides::{ProjectedSlide, project_slides, render_slide_svg, resolve_inline_text};
+pub use slides::{
+    ProjectedSlide, project_slides, render_slide_svg, render_slide_svg_with_assets,
+    resolve_inline_text,
+};
 pub use storage::{
-    DEFAULT_COMPRESS_THRESHOLD, DemenContainer, StorageMode, StoragePolicy, open_file, read_bytes,
-    save_file, write_bytes,
+    DEFAULT_COMPRESS_THRESHOLD, DemenContainer, StorageMode, StoragePolicy, add_asset,
+    encode_base64, mime_for_asset_path, open_file, read_bytes, save_file, write_bytes,
 };
 
 #[derive(Debug, thiserror::Error)]

@@ -8,6 +8,7 @@ pub mod export_office;
 pub mod export_pdf;
 pub mod import;
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -71,12 +72,24 @@ pub fn export_document(
     format: DemenExportFormat,
     theme: &RenderTheme,
 ) -> Result<Vec<u8>, DocError> {
+    let empty = BTreeMap::new();
+    export_document_with_assets(doc, eval, format, theme, &empty)
+}
+
+/// Exports a parsed & evaluated `.demen` document with embedded ZIP binary assets.
+pub fn export_document_with_assets(
+    doc: &DemenDocument,
+    eval: &EvaluatedDocument,
+    format: DemenExportFormat,
+    theme: &RenderTheme,
+    assets: &BTreeMap<String, Vec<u8>>,
+) -> Result<Vec<u8>, DocError> {
     match format {
         DemenExportFormat::HtmlDoc => {
-            Ok(export_html::export_html_document(doc, eval, theme).into_bytes())
+            Ok(export_html::export_html_document_with_assets(doc, eval, theme, assets).into_bytes())
         }
         DemenExportFormat::HtmlSlides => {
-            Ok(export_html::export_html_slides(doc, eval, theme).into_bytes())
+            Ok(export_html::export_html_slides_with_assets(doc, eval, theme, assets).into_bytes())
         }
         DemenExportFormat::PdfDoc => export_pdf::export_pdf_document(doc, eval, theme),
         DemenExportFormat::PdfSlides => export_pdf::export_pdf_slides(doc, eval, theme),
@@ -94,6 +107,19 @@ pub fn export_document_to_path(
     theme: &RenderTheme,
     path: &Path,
 ) -> Result<(), DocError> {
-    let bytes = export_document(doc, eval, format, theme)?;
+    let empty = BTreeMap::new();
+    export_document_to_path_with_assets(doc, eval, format, theme, &empty, path)
+}
+
+/// Exports a `.demen` document with embedded assets directly to `path`.
+pub fn export_document_to_path_with_assets(
+    doc: &DemenDocument,
+    eval: &EvaluatedDocument,
+    format: DemenExportFormat,
+    theme: &RenderTheme,
+    assets: &BTreeMap<String, Vec<u8>>,
+    path: &Path,
+) -> Result<(), DocError> {
+    let bytes = export_document_with_assets(doc, eval, format, theme, assets)?;
     write_atomic(path, &bytes)
 }

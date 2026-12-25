@@ -472,4 +472,15 @@ title: "Bản nháp"
     let del_col = delete_sheet_column(&cleared, "bang", 2).expect("delete col 2");
     let eval_del_col = parse_and_evaluate(&del_col).expect("eval del col");
     assert_eq!(eval_del_col.sheet("bang").expect("sheet").headers.len(), 2);
+
+    // 5. Asset sanitization & deduplication
+    use dw_doc::{add_asset, encode_base64, encode_bgra_to_png, mime_for_asset_path};
+    let png = encode_bgra_to_png(2, 2, &[255u8; 16]).expect("encode 2x2 png");
+    let mut assets = BTreeMap::new();
+    let p1 = add_asset(&mut assets, "Biểu đồ Q3.PNG", png.clone());
+    let p2 = add_asset(&mut assets, "Biểu đồ Q3.PNG", png);
+    assert_eq!(p1, "assets/Bi-u-Q3.png");
+    assert_eq!(p2, "assets/Bi-u-Q3-2.png");
+    assert_eq!(mime_for_asset_path(&p1), "image/png");
+    assert!(!encode_base64(b"demen").is_empty());
 }

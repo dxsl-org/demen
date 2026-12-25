@@ -1,15 +1,16 @@
-//! Reactive state, multi-tab workspace, undo/redo, search/replace, and `.demen` office actions.
+//! Reactive state, multi-tab workspace, undo/redo, ZIP image assets,
+//! fullscreen slide presentation, search/replace, and `.demen` office actions.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::rc::Rc;
 
 use dw_doc::{
-    DemenContainer, DemenExportFormat, StorageMode, StoragePolicy, add_sheet_column,
+    DemenContainer, DemenExportFormat, StorageMode, StoragePolicy, add_asset, add_sheet_column,
     add_sheet_row, calc::col_to_letters, delete_block, delete_sheet_column, delete_sheet_row,
-    insert_block_after, move_block, rasterize_svg_to_bgra, replace_block_source,
-    set_sheet_column_format, update_frontmatter_title,
+    encode_bgra_to_png, insert_block_after, move_block, rasterize_svg_to_bgra,
+    replace_block_source, set_sheet_column_format, update_frontmatter_title,
 };
 use lipos::model::{ModelRc, VecModel};
 use lipos::prelude::{Bitmap, FocusHandle, Signal};
@@ -214,7 +215,7 @@ pub struct UiState {
     pub active_tab_id: Signal<u64>,
     pub tabs_model: Signal<ModelRc<TabSummary>>,
 
-    // Active tab reactive signals
+    // Active tab reactive signals & decoded ZIP image cache
     pub doc_path: Signal<Option<String>>,
     pub doc_title: Signal<String>,
     pub doc_source: Signal<String>,
@@ -229,6 +230,9 @@ pub struct UiState {
     pub doc_active_slide: Signal<usize>,
     pub doc_selected_block: Signal<Option<usize>>,
     pub doc_stats_line: Signal<String>,
+    pub doc_asset_bitmaps: Rc<RefCell<HashMap<String, Bitmap>>>,
+    pub doc_asset_count: Signal<usize>,
+    pub slide_presentation_fullscreen: Signal<bool>,
 
     // Contextual editors & drawers
     pub doc_editing_cell: Signal<Option<ActiveCellEdit>>,
@@ -306,6 +310,9 @@ impl UiState {
             doc_active_slide: Signal::new(0),
             doc_selected_block: Signal::new(None),
             doc_stats_line: Signal::new(String::new()),
+            doc_asset_bitmaps: Rc::new(RefCell::new(HashMap::new())),
+            doc_asset_count: Signal::new(0),
+            slide_presentation_fullscreen: Signal::new(false),
 
             doc_editing_cell: Signal::new(None),
             doc_cell_formula: Signal::new(String::new()),
@@ -367,13 +374,50 @@ impl UiState {
         self.recent_paths.set(ModelRc::new(VecModel::from(items)));
     }
 
-    // --- Tab Management ---
+    // --- Tab Management & Asset Cache ---
 
     fn alloc_tab_id(&self) -> u64 {
         let mut next = self.next_tab_id.borrow_mut();
         let id = *next;
         *next += 1;
         id
+    }
+
+    fn active_tab_assets(&self) -> BTreeMap<String, Vec<u8>> {
+        let active_id = *self.active_tab_id.get();
+        self.tabs
+            .borrow()
+            .iter()
+            .find(|t| t.id == active_id)
+            .map(|t| t.assets.clone())
+            .unwrap_or_default()
+    }
+
+    fn rebuild_asset_bitmap_cache(&self) {
+        let assets = self.active_tab_assets();
+        let mut cache = self.doc_asset_bitmaps.borrow_mut();
+        cache.clear();
+        for (path, bytes) in &assets {
+            if let Some(bmp) = document_engine::decode_asset_bitmap(path, bytes) {
+                cache.insert(path.clone(), bmp);
+            }
+        }
+        self.doc_asset_count.set(assets.len());
+    }
+
+    pub fn resolve_asset_bitmap(&self, src: &str) -> Option<Bitmap> {
+        let clean = src.trim().trim_start_matches("./");
+        let cache = self.doc_asset_bitmaps.borrow();
+        if let Some(bmp) = cache.get(clean) {
+            return Some(bmp.clone());
+        }
+        if !clean.starts_with("assets/") {
+            let prefixed = format!("assets/{clean}");
+            if let Some(bmp) = cache.get(&prefixed) {
+                return Some(bmp.clone());
+            }
+        }
+        None
     }
 
     fn sync_active_tab_from_signals(&self) {
@@ -409,6 +453,8 @@ impl UiState {
         self.doc_cell_formula.set(String::new());
         self.doc_editing_block.set(None);
         self.doc_block_draft.set(String::new());
+        self.slide_presentation_fullscreen.set(false);
+        self.rebuild_asset_bitmap_cache();
         self.update_search_matches();
     }
 
@@ -517,9 +563,15 @@ impl UiState {
         self.rebuild_tabs_model();
     }
 
-    /// Opens a `.demen` / `.md` file OR imports an Office file (`.xlsx`, `.docx`, `.pptx`,
-    /// `.csv`, `.tsv`) into a tab. Focuses an existing tab if that path is already open.
+    /// Opens a `.demen`/`.md` file, imports an Office file, or embeds a dropped image into the
+    /// active document tab. Focuses an existing tab if a document path is already open.
     pub fn open_file_in_tab(&self, path: String) {
+        let lower = path.to_ascii_lowercase();
+        if is_image_ext(&lower) {
+            self.insert_image_from_path(&path);
+            return;
+        }
+
         self.sync_active_tab_from_signals();
 
         let existing_id = self.tabs.borrow().iter().find_map(|t| {
@@ -537,7 +589,6 @@ impl UiState {
             return;
         }
 
-        let lower = path.to_ascii_lowercase();
         let dark = self.is_dark();
 
         if lower.ends_with(".demen") || lower.ends_with(".md") {
@@ -625,7 +676,7 @@ impl UiState {
         } else {
             self.show_toast(
                 format!(
-                    "Định dạng chưa hỗ trợ: {path}. Hỗ trợ .demen, .md, .xlsx, .docx, .pptx, .csv, .tsv."
+                    "Định dạng chưa hỗ trợ: {path}. Hỗ trợ .demen, .md, .png/.jpg/.webp/.svg, .xlsx, .docx, .pptx, .csv."
                 ),
                 true,
             );
@@ -635,6 +686,105 @@ impl UiState {
     pub fn handle_dropped_files(&self, paths: Vec<String>) {
         for path in paths {
             self.open_file_in_tab(path);
+        }
+    }
+
+    // --- Embedded `.demen` ZIP Image Assets ---
+
+    /// Embeds raw image bytes (`PNG`/`JPEG`/`WebP`/`SVG`) into the active tab's ZIP `assets/`
+    /// map, caches the decoded Lipos `Bitmap`, and inserts `![alt](assets/...)` into `.demen`.
+    pub fn insert_image_bytes(
+        &self,
+        suggested_name: &str,
+        alt_text: &str,
+        bytes: Vec<u8>,
+    ) -> Option<String> {
+        let preview_path = format!(
+            "assets/{}",
+            Path::new(suggested_name)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("image.png")
+        );
+        let Some(bitmap) = document_engine::decode_asset_bitmap(&preview_path, &bytes) else {
+            self.show_toast(
+                "Không giải mã được tệp ảnh (hỗ trợ PNG, JPEG, WebP, SVG).",
+                true,
+            );
+            return None;
+        };
+
+        let (rel_path, asset_total) = {
+            let active_id = *self.active_tab_id.get();
+            let mut tabs = self.tabs.borrow_mut();
+            let tab = tabs.iter_mut().find(|t| t.id == active_id)?;
+            let rel = add_asset(&mut tab.assets, suggested_name, bytes);
+            tab.storage_mode = StorageMode::CompressedZip;
+            (rel, tab.assets.len())
+        };
+
+        self.doc_asset_bitmaps
+            .borrow_mut()
+            .insert(rel_path.clone(), bitmap);
+        self.doc_asset_count.set(asset_total);
+        self.doc_storage_mode.set(StorageMode::CompressedZip);
+
+        let clean_alt = alt_text.replace(['[', ']', '\r', '\n'], " ");
+        let snippet = format!("![{}]({rel_path})", clean_alt.trim());
+
+        let source = self.doc_source.get().clone();
+        let after = *self.doc_selected_block.get();
+        match insert_block_after(&source, after, &snippet) {
+            Ok(updated) => {
+                let inserted_idx = after.map(|i| i + 1).or_else(|| {
+                    dw_doc::parse(&updated)
+                        .ok()
+                        .and_then(|d| d.blocks.len().checked_sub(1))
+                });
+                self.doc_selected_block.set(inserted_idx);
+                self.commit_source_change(updated, true);
+                self.show_toast(
+                    format!("Đã chèn {rel_path} (sẽ tự đóng gói ZIP khi lưu .demen)."),
+                    false,
+                );
+                Some(rel_path)
+            }
+            Err(e) => {
+                self.show_toast(format!("Không chèn được thẻ ảnh: {e}"), true);
+                None
+            }
+        }
+    }
+
+    pub fn insert_image_from_path(&self, path: &str) {
+        let p = Path::new(path);
+        let bytes = match std::fs::read(p) {
+            Ok(b) => b,
+            Err(e) => {
+                self.show_toast(format!("Không đọc được ảnh {path}: {e}"), true);
+                return;
+            }
+        };
+        let suggested = p
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("image.png");
+        let alt = p
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Ảnh minh họa");
+        let _ = self.insert_image_bytes(suggested, alt, bytes);
+    }
+
+    pub fn paste_clipboard_image(&self, bmp: &Bitmap) -> bool {
+        match encode_bgra_to_png(bmp.width(), bmp.height(), bmp.pixels()) {
+            Ok(png_bytes) => self
+                .insert_image_bytes("clipboard.png", "Ảnh chụp màn hình", png_bytes)
+                .is_some(),
+            Err(e) => {
+                self.show_toast(format!("Không mã hóa được ảnh Clipboard: {e}"), true);
+                false
+            }
         }
     }
 
@@ -838,10 +988,12 @@ impl UiState {
         };
         let new_raw = self.doc_cell_formula.get().clone();
         let source = self.doc_source.get().clone();
+        let assets = self.active_tab_assets();
         let dark = self.is_dark();
 
         match document_engine::edit_cell_and_render(
             &source,
+            &assets,
             &target.sheet_id,
             target.row,
             target.col,
@@ -861,8 +1013,7 @@ impl UiState {
         }
     }
 
-    /// Applies current formula-bar edit and moves selection down one row in the same column,
-    /// matching spreadsheet Enter-key ergonomics.
+    /// Applies current formula-bar edit and moves selection down one row in the same column.
     pub fn apply_cell_edit_and_advance(&self) {
         let Some(target) = self.doc_editing_cell.get().clone() else {
             return;
@@ -1131,6 +1282,64 @@ impl UiState {
         }
     }
 
+    // --- Presentation & Slide Navigation ---
+
+    pub fn step_slide(&self, delta: isize) {
+        let len = self.doc_slides.get().len();
+        if len == 0 {
+            self.doc_active_slide.set(0);
+            return;
+        }
+        let cur = *self.doc_active_slide.get() as isize;
+        let next = (cur + delta).clamp(0, len as isize - 1) as usize;
+        self.doc_active_slide.set(next);
+        self.sync_active_tab_from_signals();
+    }
+
+    pub fn go_to_slide(&self, idx: usize) {
+        let len = self.doc_slides.get().len();
+        if len == 0 {
+            self.doc_active_slide.set(0);
+        } else {
+            self.doc_active_slide.set(idx.min(len - 1));
+        }
+        self.sync_active_tab_from_signals();
+    }
+
+    pub fn go_to_last_slide(&self) {
+        let len = self.doc_slides.get().len();
+        if len > 0 {
+            self.go_to_slide(len - 1);
+        }
+    }
+
+    pub fn enter_slide_fullscreen(&self) {
+        self.doc_view_mode.set(DocViewMode::Slides);
+        self.slide_presentation_fullscreen.set(true);
+        self.sync_active_tab_from_signals();
+    }
+
+    pub fn exit_slide_fullscreen(&self) {
+        self.slide_presentation_fullscreen.set(false);
+    }
+
+    pub fn toggle_slide_fullscreen(&self) {
+        if *self.slide_presentation_fullscreen.get() {
+            self.exit_slide_fullscreen();
+        } else {
+            self.enter_slide_fullscreen();
+        }
+    }
+
+    pub fn handle_slide_escape(&self) {
+        if *self.slide_presentation_fullscreen.get() {
+            self.exit_slide_fullscreen();
+        } else if *self.doc_view_mode.get() == DocViewMode::Slides {
+            self.doc_view_mode.set(DocViewMode::Document);
+            self.sync_active_tab_from_signals();
+        }
+    }
+
     // --- Persistence, Storage Policy & Office Clipboard Interop ---
 
     pub fn set_storage_policy(&self, policy: StoragePolicy) {
@@ -1169,8 +1378,15 @@ impl UiState {
                 mode: *self.doc_storage_mode.get(),
             }
         };
-        let policy = *self.doc_storage_policy.get();
-        match document_engine::save_demen_file(Path::new(&path), &container, policy) {
+        let requested_policy = *self.doc_storage_policy.get();
+        let effective_policy =
+            if !container.assets.is_empty() && matches!(requested_policy, StoragePolicy::PlainText) {
+                StoragePolicy::AlwaysCompressed
+            } else {
+                requested_policy
+            };
+
+        match document_engine::save_demen_file(Path::new(&path), &container, effective_policy) {
             Ok(saved_mode) => {
                 self.doc_path.set(Some(path.clone()));
                 self.doc_storage_mode.set(saved_mode);
@@ -1180,8 +1396,8 @@ impl UiState {
                 let recent_list = recent::record_recent_path(Path::new(&path));
                 self.recent_paths.set(ModelRc::new(VecModel::from(recent_list)));
                 let mode_label = match saved_mode {
-                    StorageMode::PlainText => "UTF-8 thuần",
-                    StorageMode::CompressedZip => "ZIP nén",
+                    StorageMode::PlainText => "UTF-8 thuần".to_owned(),
+                    StorageMode::CompressedZip => format!("ZIP nén · {} ảnh", container.assets.len()),
                 };
                 self.show_toast(format!("Đã lưu {path} ({mode_label})."), false);
             }
@@ -1204,8 +1420,10 @@ impl UiState {
 
     pub fn export_to_path(&self, format: DemenExportFormat, out_path: String) {
         let source = self.doc_source.get().clone();
+        let assets = self.active_tab_assets();
         match document_engine::export_demen_to_path(
             &source,
+            &assets,
             format,
             Path::new(&out_path),
             self.is_dark(),
@@ -1217,8 +1435,15 @@ impl UiState {
 
     pub fn paste_clipboard_text(&self, pasted: &str) -> bool {
         let source = self.doc_source.get().clone();
+        let assets = self.active_tab_assets();
         let sheet_id = self.next_pasted_sheet_id(&source);
-        match document_engine::smart_paste_append(&source, pasted, &sheet_id, self.is_dark()) {
+        match document_engine::smart_paste_append(
+            &source,
+            &assets,
+            pasted,
+            &sheet_id,
+            self.is_dark(),
+        ) {
             Ok((updated, snapshot)) => {
                 self.push_undo_snapshot(source);
                 self.doc_source.set(updated);
@@ -1266,18 +1491,6 @@ impl UiState {
                 false,
             );
         }
-    }
-
-    pub fn step_slide(&self, delta: isize) {
-        let len = self.doc_slides.get().len();
-        if len == 0 {
-            self.doc_active_slide.set(0);
-            return;
-        }
-        let cur = *self.doc_active_slide.get() as isize;
-        let next = (cur + delta).clamp(0, len as isize - 1) as usize;
-        self.doc_active_slide.set(next);
-        self.sync_active_tab_from_signals();
     }
 
     fn next_pasted_sheet_id(&self, source: &str) -> String {
@@ -1350,6 +1563,21 @@ impl UiState {
         }
     }
 
+    pub fn pick_insert_image(&self) {
+        if let Some(bridge) = &self.bridge {
+            bridge.spawn_dialog(|| {
+                let picked = pollster::block_on(
+                    rfd::AsyncFileDialog::new()
+                        .set_title("Chèn ảnh vào tài liệu .demen (đóng gói ZIP)")
+                        .add_filter("Hình ảnh", &["png", "jpg", "jpeg", "webp", "svg"])
+                        .pick_file(),
+                )
+                .map(|h| h.path().to_string_lossy().into_owned());
+                UiMsg::PickedImage(picked)
+            });
+        }
+    }
+
     pub fn pick_export_file(&self) {
         if let Some(bridge) = &self.bridge {
             let fmt = *self.doc_export_format.get();
@@ -1381,11 +1609,13 @@ impl UiState {
             UiMsg::PickedOpen(Some(path)) | UiMsg::PickedImport(Some(path)) => {
                 self.open_file_in_tab(path);
             }
+            UiMsg::PickedImage(Some(path)) => self.insert_image_from_path(&path),
             UiMsg::PickedSave(Some(path)) => self.save_to_path(path),
             UiMsg::PickedExport(fmt, Some(path)) => self.export_to_path(fmt, path),
             UiMsg::PickedOpen(None)
             | UiMsg::PickedSave(None)
             | UiMsg::PickedImport(None)
+            | UiMsg::PickedImage(None)
             | UiMsg::PickedExport(_, None) => {}
             UiMsg::Toast { message, is_error } => self.show_toast(message, is_error),
         }
@@ -1395,7 +1625,8 @@ impl UiState {
 
     pub fn refresh_render_only(&self) {
         let source = self.doc_source.get().clone();
-        match document_engine::evaluate_and_render(&source, self.is_dark()) {
+        let assets = self.active_tab_assets();
+        match document_engine::evaluate_and_render(&source, &assets, self.is_dark()) {
             Ok(snapshot) => self.apply_snapshot(snapshot),
             Err(err) => {
                 self.doc_diagnostics
@@ -1517,7 +1748,8 @@ impl UiState {
             .slides
             .into_iter()
             .map(|s| {
-                let bmp = rasterize_svg_to_bgra(&s.svg, 1.0)
+                // Render 16:9 slides at 1.6x (1536x864) so fullscreen cinema stage stays sharp
+                let bmp = rasterize_svg_to_bgra(&s.svg, 1.6)
                     .ok()
                     .and_then(|(w, h, bgra)| Bitmap::from_bgra(w, h, bgra));
                 UiSlideItem {
@@ -1547,8 +1779,15 @@ impl UiState {
             .collect();
 
         let word_count = self.doc_source.get().split_whitespace().count();
+        let asset_count = self.active_tab_assets().len();
+        self.doc_asset_count.set(asset_count);
+        let asset_seg = if asset_count > 0 {
+            format!(" · {asset_count} ảnh")
+        } else {
+            String::new()
+        };
         self.doc_stats_line.set(format!(
-            "{} khối · {} bảng tính · {} slide · ~{} từ",
+            "{} khối · {} bảng · {} slide{asset_seg} · ~{} từ",
             snapshot.block_count, snapshot.sheet_count, snapshot.slide_count, word_count
         ));
 
@@ -1559,6 +1798,14 @@ impl UiState {
         self.doc_diagnostics
             .set(ModelRc::new(VecModel::from(diags)));
     }
+}
+
+fn is_image_ext(lower: &str) -> bool {
+    lower.ends_with(".png")
+        || lower.ends_with(".jpg")
+        || lower.ends_with(".jpeg")
+        || lower.ends_with(".webp")
+        || lower.ends_with(".svg")
 }
 
 fn find_next_case_insensitive(haystack: &str, needle: &str) -> Option<(usize, usize)> {

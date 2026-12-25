@@ -127,7 +127,12 @@ fn build_insert_menu(state: &UiState) -> Menu {
             MenuItem::new(kind.menu_label()).on_activated(move || st.insert_block(kind)),
         );
     }
-    menu
+    let s_img = state.clone();
+    menu.separator().item(
+        MenuItem::new("Chèn ảnh vào .demen ZIP (PNG/JPG/WebP/SVG)…")
+            .shortcut("Ctrl+Shift+P")
+            .on_activated(move || s_img.pick_insert_image()),
+    )
 }
 
 fn build_view_menu(state: &UiState) -> Menu {
@@ -168,10 +173,10 @@ fn build_view_menu(state: &UiState) -> Menu {
                 .on_activated(move || s_src.doc_view_mode.set(DocViewMode::Source)),
         )
         .item(
-            MenuItem::new("Trình chiếu Slide 16:9")
+            MenuItem::new("Trình chiếu Slide 16:9 (Toàn màn hình)")
                 .shortcut("F5")
-                .checked(state.doc_view_mode.map(|m| *m == DocViewMode::Slides))
-                .on_activated(move || s_slides.doc_view_mode.set(DocViewMode::Slides)),
+                .checked(state.slide_presentation_fullscreen.map(|b| *b))
+                .on_activated(move || s_slides.enter_slide_fullscreen()),
         )
         .separator()
         .item(

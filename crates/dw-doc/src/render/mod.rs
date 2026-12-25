@@ -153,6 +153,40 @@ pub fn rasterize_svg_to_png_300dpi(svg: &str) -> Result<Vec<u8>, DocError> {
     rasterize_svg_to_png(svg, 300.0 / 96.0)
 }
 
+/// Encodes straight-alpha BGRA pixel rows into PNG bytes (for clipboard screenshots saved to `.demen` ZIP).
+pub fn encode_bgra_to_png(width: u32, height: u32, bgra: &[u8]) -> Result<Vec<u8>, DocError> {
+    if width == 0 || height == 0 {
+        return Err(DocError::Render("cannot encode 0x0 image".to_owned()));
+    }
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| DocError::Render("image dimensions overflow".to_owned()))?;
+    if bgra.len() != expected {
+        return Err(DocError::Render(format!(
+            "expected {expected} BGRA bytes for {width}x{height}, got {}",
+            bgra.len()
+        )));
+    }
+
+    let mut rgba_premul = Vec::with_capacity(expected);
+    for px in bgra.as_chunks::<4>().0 {
+        let (b, g, r, a) = (px[0], px[1], px[2], px[3]);
+        let color = tiny_skia::ColorU8::from_rgba(r, g, b, a).premultiply();
+        rgba_premul.push(color.red());
+        rgba_premul.push(color.green());
+        rgba_premul.push(color.blue());
+        rgba_premul.push(color.alpha());
+    }
+    let size = tiny_skia::IntSize::from_wh(width, height)
+        .ok_or_else(|| DocError::Render(format!("invalid PNG size {width}x{height}")))?;
+    let pixmap = tiny_skia::Pixmap::from_vec(rgba_premul, size)
+        .ok_or_else(|| DocError::Render("failed to construct Pixmap for PNG".to_owned()))?;
+    pixmap
+        .encode_png()
+        .map_err(|e| DocError::Render(format!("png encode: {e}")))
+}
+
 /// Truncates a string cleanly on character boundaries with an ellipsis when exceeding `max_chars`.
 pub(crate) fn truncate_chars(s: &str, max_chars: usize) -> String {
     let chars: Vec<char> = s.chars().collect();

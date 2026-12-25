@@ -1088,7 +1088,7 @@ checksum = "edf234dd1594d6dd434a8fb8cada51ddbbc593e40e4a01556a0b31c62da2775b"
 
 [[package]]
 name = "dw-doc"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "docx-rs",
  "quick-xml 0.38.4",
@@ -1109,7 +1109,7 @@ dependencies = [
 
 [[package]]
 name = "dw-ui"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "dw-doc",
  "lipos",
@@ -2014,9 +2014,9 @@ dependencies = [
 
 [[package]]
 name = "image-webp"
-version = "0.2.4"
+version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "525e9ff3e1a4be2fbea1fdf0e98686a6d98b4d8f937e1bf7402245af1909e8c3"
+checksum = "7c8d2831f3eb9706eeac62164959a288f12c047a3c53b353c6c00d5d60eb5c7f"
 dependencies = [
  "byteorder-lite",
  "quick-error",
@@ -2293,12 +2293,16 @@ name = "lipos"
 version = "0.5.0"
 dependencies = [
  "ab_glyph_rasterizer",
+ "image-webp",
  "libm",
  "lipos-fonts",
  "lipos-macros",
  "lipos-raster",
  "lipos-text",
  "unicode-segmentation",
+ "zune-core",
+ "zune-jpeg",
+ "zune-png",
 ]
 
 [[package]]
