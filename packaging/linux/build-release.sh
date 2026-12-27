@@ -75,6 +75,8 @@ install -m 0755 "${SCRIPT_DIR}/install-user.sh" "${STAGE_DIR}/install-user.sh"
 install -m 0644 "${SCRIPT_DIR}/demen.desktop" "${STAGE_DIR}/demen.desktop"
 install -m 0644 "${SCRIPT_DIR}/demen-mime.xml" "${STAGE_DIR}/demen-mime.xml"
 install -m 0644 "${SCRIPT_DIR}/demen.svg" "${STAGE_DIR}/demen.svg"
+install -m 0644 "${REPO_ROOT}/LICENSE-MIT" "${STAGE_DIR}/LICENSE-MIT"
+install -m 0644 "${REPO_ROOT}/THIRD_PARTY_NOTICES.md" "${STAGE_DIR}/THIRD_PARTY_NOTICES.md"
 
 TAR_PATH="${DIST_DIR}/${PORTABLE_NAME}.tar.gz"
 tar -C "$DIST_DIR" -czf "$TAR_PATH" "$PORTABLE_NAME"
@@ -99,6 +101,8 @@ if command -v dpkg-deb >/dev/null 2>&1; then
   install -m 0644 "${SCRIPT_DIR}/demen.svg" "${DEB_ROOT}/usr/share/icons/hicolor/scalable/apps/demen.svg"
   install -m 0644 "${WIN_PKG_DIR}/mau-bao-cao.demen" "${DEB_ROOT}/usr/share/doc/demen/mau-bao-cao.demen"
   install -m 0644 "${REPO_ROOT}/README.md" "${DEB_ROOT}/usr/share/doc/demen/README.md"
+  install -m 0644 "${REPO_ROOT}/LICENSE-MIT" "${DEB_ROOT}/usr/share/doc/demen/LICENSE-MIT"
+  install -m 0644 "${REPO_ROOT}/THIRD_PARTY_NOTICES.md" "${DEB_ROOT}/usr/share/doc/demen/THIRD_PARTY_NOTICES.md"
 
   cat > "${DEB_ROOT}/DEBIAN/control" <<EOF
 Package: demen

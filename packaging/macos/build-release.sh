@@ -72,8 +72,11 @@ if command -v plutil >/dev/null 2>&1; then
   plutil -lint "${APP_BUNDLE}/Contents/Info.plist"
 fi
 
+install -m 0644 "${SCRIPT_DIR}/Demen.icns" "${APP_BUNDLE}/Contents/Resources/Demen.icns"
 install -m 0644 "${WIN_PKG_DIR}/mau-bao-cao.demen" "${APP_BUNDLE}/Contents/Resources/mau-bao-cao.demen"
 install -m 0644 "${SCRIPT_DIR}/README-portable.txt" "${APP_BUNDLE}/Contents/Resources/README.txt"
+install -m 0644 "${REPO_ROOT}/LICENSE-MIT" "${APP_BUNDLE}/Contents/Resources/LICENSE-MIT"
+install -m 0644 "${REPO_ROOT}/THIRD_PARTY_NOTICES.md" "${APP_BUNDLE}/Contents/Resources/THIRD_PARTY_NOTICES.md"
 
 if command -v codesign >/dev/null 2>&1; then
   codesign --force --deep --sign - "$APP_BUNDLE"
@@ -86,6 +89,8 @@ mkdir -p "$PORTABLE_STAGE"
 cp -R "$APP_BUNDLE" "${PORTABLE_STAGE}/Demen.app"
 install -m 0644 "${SCRIPT_DIR}/README-portable.txt" "${PORTABLE_STAGE}/README.txt"
 install -m 0644 "${WIN_PKG_DIR}/mau-bao-cao.demen" "${PORTABLE_STAGE}/mau-bao-cao.demen"
+install -m 0644 "${REPO_ROOT}/LICENSE-MIT" "${PORTABLE_STAGE}/LICENSE-MIT"
+install -m 0644 "${REPO_ROOT}/THIRD_PARTY_NOTICES.md" "${PORTABLE_STAGE}/THIRD_PARTY_NOTICES.md"
 
 ZIP_PATH="${DIST_DIR}/${PORTABLE_NAME}.zip"
 rm -f "$ZIP_PATH"

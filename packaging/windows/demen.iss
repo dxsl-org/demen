@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "0.0.3"
+  #define AppVersion "0.0.4"
 #endif
 #ifndef ExePath
   #define ExePath "..\..\target\release\demen.exe"
@@ -30,6 +30,7 @@ WizardStyle=modern
 ChangesAssociations=yes
 OutputDir={#OutputDir}
 OutputBaseFilename=Demen-Setup-{#AppVersion}-windows-x86_64
+SetupIconFile=demen.ico
 UninstallDisplayIcon={app}\demen.exe
 
 [Languages]
@@ -43,6 +44,8 @@ Name: "associate"; Description: "Associate .demen files with Demen"; GroupDescri
 Source: "{#ExePath}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "mau-bao-cao.demen"; DestDir: "{app}\samples"; Flags: ignoreversion
 Source: "..\..\README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\LICENSE-MIT"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\Demen"; Filename: "{app}\demen.exe"

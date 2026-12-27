@@ -1,0 +1,235 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Create or update GitHub Release with built assets"
+        type: boolean
+        default: true
+      tag:
+        description: "Release tag to publish on manual dispatch (defaults to v<Cargo.toml version>)"
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build Windows (x86_64)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - name: Checkout repository with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Resolve version and release tag
+        id: meta
+        shell: pwsh
+        run: |
+          $cargo = Get-Content -Path Cargo.toml -Raw -Encoding UTF8
+          if ($cargo -notmatch '(?m)^version\s*=\s*"([^"]+)"') {
+            throw "Could not read workspace version from Cargo.toml"
+          }
+          $version = $Matches[1]
+          $tag = "v$version"
+          if ($env:GITHUB_EVENT_NAME -eq "push" -and $env:GITHUB_REF_TYPE -eq "tag") {
+            if ($env:GITHUB_REF_NAME -ne $tag) {
+              throw "Git tag '$($env:GITHUB_REF_NAME)' does not match Cargo.toml version '$tag'"
+            }
+            $tag = $env:GITHUB_REF_NAME
+          } elseif (-not [string]::IsNullOrWhiteSpace("${{ inputs.tag }}")) {
+            $tag = "${{ inputs.tag }}".Trim()
+          }
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding UTF8
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding UTF8
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Ensure Inno Setup 6 is installed
+        shell: pwsh
+        run: |
+          $candidates = @(
+            (Get-Command iscc -ErrorAction SilentlyContinue | ForEach-Object { $_.Source }),
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            "C:\Program Files\Inno Setup 6\ISCC.exe",
+            (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe")
+          ) | Where-Object { $_ -and (Test-Path $_) }
+          if (-not $candidates) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "Failed to install Inno Setup 6" }
+          }
+
+      - name: Clippy & workspace tests
+        shell: pwsh
+        run: |
+          cargo clippy --workspace --locked --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { throw "cargo clippy failed" }
+          cargo test --workspace --locked --lib --tests
+          if ($LASTEXITCODE -ne 0) { throw "cargo test failed" }
+
+      - name: Build Installer (.exe) and Portable (.zip)
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -ExecutionPolicy Bypass -File packaging/windows/build-release.ps1 -Version "${{ steps.meta.outputs.version }}" -RequireInstaller
+          if ($LASTEXITCODE -ne 0) { throw "build-release.ps1 failed" }
+          Move-Item -Path dist\SHA256SUMS.txt -Destination dist\SHA256SUMS-windows-x86_64.txt -Force
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: demen-windows-x86_64
+          path: |
+            dist/Demen-Setup-*.exe
+            dist/Demen-Portable-*.zip
+            dist/SHA256SUMS-windows-x86_64.txt
+
+  build-linux:
+    name: Build Linux (x86_64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Resolve version
+        id: meta
+        run: |
+          VERSION="$(sed -n 's/^version[[:space:]]*=[[:space:]]*"\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Install Linux build dependencies
+        run: sudo apt-get update -q && sudo apt-get install -yq pkg-config libfontconfig1-dev libxkbcommon-dev
+
+      - name: Clippy & workspace tests
+        run: |
+          cargo clippy --workspace --locked --all-targets -- -D warnings
+          cargo test --workspace --locked --lib --tests
+
+      - name: Build Linux Portable (.tar.gz) and Debian (.deb)
+        run: bash packaging/linux/build-release.sh --version "${{ steps.meta.outputs.version }}"
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: demen-linux-x86_64
+          path: |
+            dist/Demen-*-linux-*.deb
+            dist/Demen-Portable-*-linux-*.tar.gz
+            dist/SHA256SUMS-linux-*.txt
+
+  build-macos:
+    name: Build macOS (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            arch: arm64
+          - os: macos-15-intel
+            arch: x86_64
+    steps:
+      - name: Checkout repository with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Resolve version
+        id: meta
+        run: |
+          VERSION="$(sed -n 's/^version[[:space:]]*=[[:space:]]*"\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Clippy & workspace tests
+        run: |
+          cargo clippy --workspace --locked --all-targets -- -D warnings
+          cargo test --workspace --locked --lib --tests
+
+      - name: Build macOS .dmg and Portable .zip
+        run: bash packaging/macos/build-release.sh --version "${{ steps.meta.outputs.version }}" --arch "${{ matrix.arch }}"
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: demen-macos-${{ matrix.arch }}
+          path: |
+            dist/Demen-*-macos-${{ matrix.arch }}.dmg
+            dist/Demen-Portable-*-macos-${{ matrix.arch }}.zip
+            dist/SHA256SUMS-macos-${{ matrix.arch }}.txt
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-windows, build-linux, build-macos]
+    if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Merge SHA256SUMS and prepare release notes
+        env:
+          VERSION: ${{ needs.build-windows.outputs.version }}
+          TAG: ${{ needs.build-windows.outputs.tag }}
+        run: |
+          cat release-assets/SHA256SUMS-*.txt | sort -k2 > release-assets/SHA256SUMS.txt
+          rm -f release-assets/SHA256SUMS-*.txt
+          ls -lh release-assets
+
+          cat > release-notes.md <<EOF
+          ## Demen ${TAG} (Windows, Linux & macOS)
+
+          ### Tải xuống / Downloads
+
+          - **Windows (x86_64)**
+            - Bộ cài đặt: \`Demen-Setup-${VERSION}-windows-x86_64.exe\` (Start Menu, liên kết \`.demen\`, không bắt buộc quyền Admin)
+            - Bản Portable: \`Demen-Portable-${VERSION}-windows-x86_64.zip\` (giải nén chạy ngay, có sẵn \`portable.flag\`)
+          - **Linux (x86_64)**
+            - Gói Debian / Ubuntu: \`Demen-${VERSION}-linux-amd64.deb\`
+            - Bản Portable: \`Demen-Portable-${VERSION}-linux-x86_64.tar.gz\` (có sẵn \`portable.flag\` và script \`./install-user.sh\`)
+          - **macOS (Apple Silicon arm64 & Intel x86_64)**
+            - Bộ cài đặt DMG: \`Demen-${VERSION}-macos-arm64.dmg\` / \`Demen-${VERSION}-macos-x86_64.dmg\`
+            - Bản Portable: \`Demen-Portable-${VERSION}-macos-arm64.zip\` / \`Demen-Portable-${VERSION}-macos-x86_64.zip\`
+          - **Kiểm tra toàn vẹn**: \`SHA256SUMS.txt\`
+          EOF
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build-windows.outputs.tag }}
+        run: |
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" release-assets/* --clobber
+            gh release edit "${TAG}" --title "Demen ${TAG}" --notes-file release-notes.md
+          else
+            gh release create "${TAG}" release-assets/* --title "Demen ${TAG}" --notes-file release-notes.md
+          fi
