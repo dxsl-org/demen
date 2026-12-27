@@ -4,14 +4,14 @@ use lipos::WindowState;
 use lipos::prelude::*;
 use lipos::shortcuts::KeyCombo;
 use lipos::widgets::{
-    Button, Card, Decoration, FlexBox, Fit, Image, ScrollArea, ShortcutArea, Splitter, Text,
-    TouchArea, When,
+    Button, ButtonVariant, Card, Decoration, Fit, FlexBox, Image, LineIcon, ScrollArea,
+    ShortcutArea, Splitter, Text, TouchArea, When,
 };
 
 use crate::state::{UiSlideItem, UiState};
 use crate::templates::InsertBlockKind;
 
-fn bind_slide_shortcuts(state: &UiState, child: impl IntoNode) -> ShortcutArea {
+fn bind_slide_shortcuts(state: &UiState, bind_escape: bool, child: impl IntoNode) -> ShortcutArea {
     let mut area = ShortcutArea::new(child);
 
     for combo_str in ["Right", "Down", "PageDown", "Space", "Enter"] {
@@ -44,7 +44,7 @@ fn bind_slide_shortcuts(state: &UiState, child: impl IntoNode) -> ShortcutArea {
             area = area.shortcut(combo, move || st.toggle_slide_fullscreen());
         }
     }
-    if let Some(combo) = KeyCombo::parse("Escape") {
+    if bind_escape && let Some(combo) = KeyCombo::parse("Escape") {
         let st = state.clone();
         area = area.shortcut(combo, move || st.handle_slide_escape());
     }
@@ -67,9 +67,12 @@ pub fn view(state: &UiState) -> impl IntoNode {
             lipos::row![
                 Text::new("Danh sách Slide").font_weight(FontWeight::SemiBold),
                 Button::new("+ Slide")
+                    .variant(ButtonVariant::Outline)
                     .font_size(12.0)
                     .on_clicked(move || s_add_slide.insert_block(InsertBlockKind::Slide)),
                 Button::new("+ Ảnh")
+                    .icon(LineIcon::Image)
+                    .variant(ButtonVariant::Ghost)
                     .font_size(12.0)
                     .on_clicked(move || s_add_img.pick_insert_image()),
             ]
@@ -85,9 +88,11 @@ pub fn view(state: &UiState) -> impl IntoNode {
                 let marker = if s.index == *cur { "▶ " } else { "" };
                 format!("{}{}. {}", marker, s.index + 1, s.title)
             });
-            Button::new(label).on_clicked(move || {
-                st.doc_active_slide.set(it.get().index);
-            })
+            Button::new(label)
+                .variant(ButtonVariant::Ghost)
+                .on_clicked(move || {
+                    st.doc_active_slide.set(it.get().index);
+                })
         });
 
     let sidebar = Card::new(ScrollArea::new(sidebar_items)).padding(4.0);
@@ -167,10 +172,12 @@ pub fn view(state: &UiState) -> impl IntoNode {
                     .to_owned()
                 }))
                 .on_clicked(move || s_notes.doc_show_notes.update(|v| *v = !*v)),
-                Button::new("⛶ Toàn màn hình (F11)").on_clicked_cx(move |cx, _| {
-                    cx.platform().set_window_state(WindowState::Maximized);
-                    s_full.enter_slide_fullscreen();
-                }),
+                Button::new("⛶ Toàn màn hình (F11)")
+                    .variant(ButtonVariant::Primary)
+                    .on_clicked_cx(move |cx, _| {
+                        cx.platform().set_window_state(WindowState::Maximized);
+                        s_full.enter_slide_fullscreen();
+                    }),
             ]
             .gap(8.0)
             .wrap(FlexWrap::Wrap)
@@ -200,6 +207,7 @@ pub fn view(state: &UiState) -> impl IntoNode {
 
     bind_slide_shortcuts(
         state,
+        false,
         FlexBox::column()
             .width(Length::Fill)
             .height(Length::Fill)
@@ -260,9 +268,9 @@ pub fn fullscreen_view(state: &UiState) -> impl IntoNode {
             )
             .child(When::new(
                 has_slides.map(|b| !*b),
-                Card::new(
-                    Text::new("Tài liệu chưa có slide nào. Nhấn Esc để quay lại biên tập."),
-                )
+                Card::new(Text::new(
+                    "Tài liệu chưa có slide nào. Nhấn Esc để quay lại biên tập.",
+                ))
                 .padding(18.0),
             )),
     )
@@ -277,7 +285,9 @@ pub fn fullscreen_view(state: &UiState) -> impl IntoNode {
             .height(Length::Fixed(78.0))
             .flex_child(
                 Card::new(ScrollArea::new(
-                    Text::new(notes_text).font_size(13.0).wrap(TextWrap::WordWrap),
+                    Text::new(notes_text)
+                        .font_size(13.0)
+                        .wrap(TextWrap::WordWrap),
                 ))
                 .padding(8.0),
                 1.0,
@@ -298,10 +308,12 @@ pub fn fullscreen_view(state: &UiState) -> impl IntoNode {
                 .to_owned()
             }))
             .on_clicked(move || s_notes.doc_show_notes.update(|v| *v = !*v)),
-            Button::new("✕ Thoát trình chiếu (Esc)").on_clicked_cx(move |cx, _| {
-                cx.platform().set_window_state(WindowState::Restored);
-                s_exit.exit_slide_fullscreen();
-            }),
+            Button::new("✕ Thoát trình chiếu (Esc)")
+                .variant(ButtonVariant::Danger)
+                .on_clicked_cx(move |cx, _| {
+                    cx.platform().set_window_state(WindowState::Restored);
+                    s_exit.exit_slide_fullscreen();
+                }),
         ]
         .gap(10.0)
         .wrap(FlexWrap::Wrap)
@@ -322,5 +334,5 @@ pub fn fullscreen_view(state: &UiState) -> impl IntoNode {
     )
     .background(Color::rgb(0x0B, 0x0C, 0x0E));
 
-    bind_slide_shortcuts(state, stage)
+    bind_slide_shortcuts(state, true, stage)
 }

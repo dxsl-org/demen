@@ -1,17 +1,80 @@
 //! Offline engine bridging `dw-doc` parsing, formula evaluation, vector + image rendering,
 //! structural edits, and Office interop for Demen UI.
 
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use dw_doc::{
     Block, CellVal, DemenContainer, DemenExportFormat, Diagnostic, MathSyntax, RenderTheme,
-    StorageMode, StoragePolicy, edit_sheet_cell, evaluate, export_document_to_path_with_assets,
-    import_file_to_demen, open_file, parse, project_slides, rasterize_svg_to_bgra, render_chart,
-    render_diagram, render_math, render_plot, render_slide_svg_with_assets, resolve_inline_text,
-    save_file, sheet_to_tsv, smart_paste_to_demen,
+    RenderedVisual, StorageMode, StoragePolicy, edit_sheet_cell, evaluate,
+    export_document_to_path_with_assets, import_file_to_container, open_file, parse,
+    project_slides, rasterize_svg_to_bgra, render_chart, render_diagram, render_math, render_plot,
+    render_slide_svg_with_assets, resolve_inline_text, save_file, sheet_to_tsv,
+    smart_paste_to_demen,
 };
 use lipos::prelude::Bitmap;
+
+const MAX_CACHE_ENTRIES: usize = 160;
+
+type MathCacheKey = (String, bool, bool, bool); // (body, is_typst, display, dark)
+
+thread_local! {
+    static MATH_SVG_CACHE: RefCell<HashMap<MathCacheKey, Result<RenderedVisual, String>>> =
+        RefCell::new(HashMap::new());
+    static SVG_BITMAP_CACHE: RefCell<HashMap<(u32, String), Bitmap>> =
+        RefCell::new(HashMap::new());
+}
+
+/// Rasterizes an SVG into a Lipos `Bitmap` with a bounded thread-local cache so unchanged
+/// equations, charts, diagrams, and slides render in O(1) across keystrokes.
+pub fn cached_svg_bitmap(svg: &str, scale: f32) -> Result<Bitmap, String> {
+    let key = (scale.to_bits(), svg.to_owned());
+    if let Some(hit) = SVG_BITMAP_CACHE.with(|c| c.borrow().get(&key).cloned()) {
+        return Ok(hit);
+    }
+    let (w, h, bgra) = rasterize_svg_to_bgra(svg, scale).map_err(|e| e.to_string())?;
+    let bmp = Bitmap::from_bgra(w, h, bgra)
+        .ok_or_else(|| format!("invalid rasterized bitmap {w}x{h}"))?;
+    SVG_BITMAP_CACHE.with(|c| {
+        let mut map = c.borrow_mut();
+        if map.len() >= MAX_CACHE_ENTRIES {
+            map.clear();
+        }
+        map.insert(key, bmp.clone());
+    });
+    Ok(bmp)
+}
+
+fn cached_render_math(
+    body: &str,
+    syntax: MathSyntax,
+    display: bool,
+    dark: bool,
+    theme: &RenderTheme,
+) -> Result<RenderedVisual, dw_doc::DocError> {
+    let key = (
+        body.to_owned(),
+        matches!(syntax, MathSyntax::Typst),
+        display,
+        dark,
+    );
+    if let Some(cached) = MATH_SVG_CACHE.with(|c| c.borrow().get(&key).cloned()) {
+        return cached.map_err(dw_doc::DocError::Render);
+    }
+    let res = render_math(body, syntax, display, theme);
+    MATH_SVG_CACHE.with(|c| {
+        let mut map = c.borrow_mut();
+        if map.len() >= MAX_CACHE_ENTRIES {
+            map.clear();
+        }
+        map.insert(
+            key,
+            res.as_ref().map(Clone::clone).map_err(|e| e.to_string()),
+        );
+    });
+    res
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SheetCellView {
@@ -21,6 +84,7 @@ pub struct SheetCellView {
     pub formatted: String,
     pub is_formula: bool,
     pub is_error: bool,
+    pub is_numeric: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,6 +141,12 @@ pub enum RenderedBlock {
         title: String,
         layout: String,
     },
+    References {
+        block_index: usize,
+        raw_source: String,
+        title: String,
+        items: Vec<String>,
+    },
     ThematicBreak {
         block_index: usize,
         raw_source: String,
@@ -101,6 +171,7 @@ pub struct DocumentSnapshot {
     pub blocks: Vec<RenderedBlock>,
     pub outline: Vec<OutlineItem>,
     pub slides: Vec<SlideRenderItem>,
+    pub frontmatter_bibliography: Vec<String>,
     pub diagnostics: Vec<Diagnostic>,
     pub sheet_count: usize,
     pub slide_count: usize,
@@ -145,7 +216,8 @@ pub fn evaluate_and_render(
         .iter()
         .enumerate()
         .map(|(index, slide)| {
-            let vis = render_slide_svg_with_assets(slide, index, total_slides, &eval, &theme, assets);
+            let vis =
+                render_slide_svg_with_assets(slide, index, total_slides, &eval, &theme, assets);
             SlideRenderItem {
                 index,
                 id: slide.id.clone(),
@@ -231,6 +303,7 @@ pub fn evaluate_and_render(
                                     formatted: c.formatted.clone(),
                                     is_formula: c.raw.trim_start().starts_with('='),
                                     is_error: matches!(c.value, CellVal::Error(_)),
+                                    is_numeric: matches!(c.value, CellVal::Number(_)),
                                 })
                                 .collect()
                         })
@@ -316,10 +389,7 @@ pub fn evaluate_and_render(
                 ));
             }
             Block::MathDisplay {
-                syntax,
-                body,
-                id,
-                ..
+                syntax, body, id, ..
             } => {
                 let kind = match syntax {
                     MathSyntax::Latex => "math:latex",
@@ -338,14 +408,11 @@ pub fn evaluate_and_render(
                     vid,
                     kind,
                     None,
-                    render_math(body, *syntax, true, &theme),
+                    cached_render_math(body, *syntax, true, dark, &theme),
                 ));
             }
             Block::Slide(slide) => {
-                let slide_index = slides
-                    .iter()
-                    .position(|s| s.id == slide.id)
-                    .unwrap_or(0);
+                let slide_index = slides.iter().position(|s| s.id == slide.id).unwrap_or(0);
                 let title = slides
                     .get(slide_index)
                     .map(|s| s.title.clone())
@@ -363,6 +430,36 @@ pub fn evaluate_and_render(
                     slide_index,
                     title,
                     layout: slide.layout.clone(),
+                });
+            }
+            Block::References(r) => {
+                let title = r
+                    .title
+                    .clone()
+                    .unwrap_or_else(|| "Tài liệu tham khảo".to_owned());
+                let items: Vec<String> = if !eval.citations.is_empty() {
+                    eval.citations
+                        .iter()
+                        .map(|c| format!("[{}] {}", c.number, c.text))
+                        .collect()
+                } else {
+                    r.entries
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (_, text))| format!("[{}] {text}", i + 1))
+                        .collect()
+                };
+                outline.push(OutlineItem {
+                    block_index,
+                    kind_icon: "📚".to_owned(),
+                    label: title.clone(),
+                    slide_index: None,
+                });
+                blocks.push(RenderedBlock::References {
+                    block_index,
+                    raw_source,
+                    title,
+                    items,
                 });
             }
             Block::CodeBlock { lang, body, .. } => blocks.push(RenderedBlock::Code {
@@ -390,6 +487,16 @@ pub fn evaluate_and_render(
         })
         .unwrap_or_else(|| "Tài liệu .demen".to_owned());
 
+    let has_ref_block = doc.blocks.iter().any(|b| matches!(b, Block::References(_)));
+    let frontmatter_bibliography: Vec<String> = if !has_ref_block && !eval.citations.is_empty() {
+        eval.citations
+            .iter()
+            .map(|c| format!("[{}] {}", c.number, c.text))
+            .collect()
+    } else {
+        Vec::new()
+    };
+
     let block_count = blocks.len();
     let slide_count = slides.len();
 
@@ -398,6 +505,7 @@ pub fn evaluate_and_render(
         blocks,
         outline,
         slides,
+        frontmatter_bibliography,
         diagnostics: eval.diagnostics,
         sheet_count,
         slide_count,
@@ -451,7 +559,10 @@ fn render_visual_or_err(
 }
 
 /// Opens a `.demen` (or `.md`) file from disk and builds its evaluated snapshot.
-pub fn open_demen_file(path: &Path, dark: bool) -> Result<(DemenContainer, DocumentSnapshot), String> {
+pub fn open_demen_file(
+    path: &Path,
+    dark: bool,
+) -> Result<(DemenContainer, DocumentSnapshot), String> {
     let container = open_file(path).map_err(|e| e.to_string())?;
     let snapshot = evaluate_and_render(&container.source, &container.assets, dark)?;
     Ok((container, snapshot))
@@ -476,19 +587,19 @@ pub fn edit_cell_and_render(
     new_raw: &str,
     dark: bool,
 ) -> Result<(String, DocumentSnapshot), String> {
-    let updated =
-        edit_sheet_cell(source, sheet_id, row_1based, col_0based, new_raw).map_err(|e| e.to_string())?;
+    let updated = edit_sheet_cell(source, sheet_id, row_1based, col_0based, new_raw)
+        .map_err(|e| e.to_string())?;
     let snapshot = evaluate_and_render(&updated, assets, dark)?;
     Ok((updated, snapshot))
 }
 
-/// Imports `.xlsx`, `.docx`, `.pptx`, `.csv`, `.tsv`, or `.demen` into a fresh container + snapshot.
+/// Imports `.xlsx`, `.docx`, `.pptx`, `.csv`, `.tsv`, or `.demen` into a fresh container + snapshot,
+/// preserving embedded images from `.docx`/`.pptx` archives.
 pub fn import_office_to_demen(
     path: &Path,
     dark: bool,
 ) -> Result<(DemenContainer, DocumentSnapshot), String> {
-    let source = import_file_to_demen(path).map_err(|e| e.to_string())?;
-    let container = DemenContainer::from_source(&source);
+    let container = import_file_to_container(path).map_err(|e| e.to_string())?;
     let snapshot = evaluate_and_render(&container.source, &container.assets, dark)?;
     Ok((container, snapshot))
 }

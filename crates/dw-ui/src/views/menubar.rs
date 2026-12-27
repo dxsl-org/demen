@@ -60,6 +60,7 @@ fn build_file_menu(state: &UiState) -> Menu {
     let s_save_as = state.clone();
     let s_import = state.clone();
     let s_close = state.clone();
+    let s_quit = state.clone();
     let s_undo = state.clone();
     let s_redo = state.clone();
     let s_find = state.clone();
@@ -130,8 +131,13 @@ fn build_file_menu(state: &UiState) -> Menu {
                 .shortcut(primary_shortcut("W"))
                 .on_activated(move || {
                     let id = *s_close.active_tab_id.get();
-                    s_close.close_tab(id);
+                    s_close.request_close_tab(id);
                 }),
+        )
+        .item(
+            MenuItem::new("Thoát Demen")
+                .shortcut(primary_shortcut("Q"))
+                .on_activated(move || s_quit.request_quit_app()),
         )
 }
 
@@ -139,9 +145,8 @@ fn build_insert_menu(state: &UiState) -> Menu {
     let mut menu = Menu::new("&Chèn");
     for kind in InsertBlockKind::ALL {
         let st = state.clone();
-        menu = menu.item(
-            MenuItem::new(kind.menu_label()).on_activated(move || st.insert_block(kind)),
-        );
+        menu =
+            menu.item(MenuItem::new(kind.menu_label()).on_activated(move || st.insert_block(kind)));
     }
     let s_img = state.clone();
     menu.separator().item(
@@ -158,6 +163,7 @@ fn build_view_menu(state: &UiState) -> Menu {
     let s_slides = state.clone();
     let s_outline = state.clone();
     let s_recent = state.clone();
+    let s_cmd = state.clone();
 
     let mut design_sub = Menu::new("Giao diện (Design)");
     for preset in AppearancePreset::ALL {
@@ -199,7 +205,12 @@ fn build_view_menu(state: &UiState) -> Menu {
             MenuItem::new("Hiện / Ẩn Mục lục")
                 .shortcut(primary_shortcut("B"))
                 .checked(state.show_outline.map(|b| *b))
-                .on_activated(move || s_outline.show_outline.update(|v| *v = !*v)),
+                .on_activated(move || s_outline.toggle_outline()),
+        )
+        .item(
+            MenuItem::new("Bảng lệnh nhanh…")
+                .shortcut(primary_shortcut("K"))
+                .on_activated(move || s_cmd.open_command_palette()),
         )
         .item(
             MenuItem::new("Thư viện Mẫu & Tệp gần đây")
@@ -251,7 +262,10 @@ mod tests {
 
     #[test]
     fn platform_menu_shortcuts_parse_cleanly() {
-        for suffix in ["N", "O", "I", "S", "Shift+S", "Z", "F", "E", "Shift+V", "W", "Shift+P", "1", "2", "3", "B"] {
+        for suffix in [
+            "N", "O", "I", "S", "Shift+S", "Z", "F", "E", "Shift+V", "W", "Q", "K", "Shift+P", "1",
+            "2", "3", "B",
+        ] {
             let combo = primary_shortcut(suffix);
             assert!(
                 KeyCombo::parse(&combo).is_some(),

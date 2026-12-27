@@ -15,8 +15,11 @@ fn make_harness(state: &UiState) -> Harness {
     let mut h = Harness::new(views::root_view(state), (1360, 860));
     h.app()
         .follow_design(state.appearance.map(|preset| preset.design()));
-    h.app()
-        .follow_palette(state.appearance.map(|preset| preset.palette(SystemPalette::Light)));
+    h.app().follow_palette(
+        state
+            .appearance
+            .map(|preset| preset.palette(SystemPalette::Light)),
+    );
     h
 }
 
@@ -208,7 +211,9 @@ fn contextual_block_selection_edit_search_replace_and_outline_work() {
     let _ = h.frame();
     state.edit_selected_block();
     assert!(state.doc_editing_block.get().is_some());
-    state.doc_block_draft.set("Nội dung **Markdown** mới với *nghiêng*.".to_owned());
+    state
+        .doc_block_draft
+        .set("Nội dung **Markdown** mới với *nghiêng*.".to_owned());
     state.apply_block_edit();
     assert!(state.doc_source.get().contains("**Markdown**"));
 
@@ -414,5 +419,173 @@ fn fullscreen_slide_presentation_and_keyboard_navigation_work() {
 
     h.press(KeyCode::Escape);
     assert_eq!(*state.doc_view_mode.get(), DocViewMode::Document);
+    let _ = h.frame();
+}
+
+#[test]
+fn unsaved_changes_guard_asset_undo_redo_and_orphan_pruning_work() {
+    use dw_ui::state::PendingConfirm;
+
+    let state = UiState::new(None);
+    let mut h = make_harness(&state);
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    // 1. Insert PNG asset -> dirty tab -> request_close_tab opens confirmation modal instead of closing
+    let mut raw_bgra = Vec::with_capacity(4 * 4 * 4);
+    for _ in 0..16 {
+        raw_bgra.extend_from_slice(&[50, 120, 210, 255]);
+    }
+    let png = dw_doc::encode_bgra_to_png(4, 4, &raw_bgra).expect("encode png");
+    let rel = state
+        .insert_image_bytes("chart.png", "Ảnh", png)
+        .expect("insert image");
+    assert_eq!(*state.doc_asset_count.get(), 1);
+    assert_eq!(*state.doc_storage_mode.get(), StorageMode::CompressedZip);
+    assert!(*state.doc_dirty.get());
+
+    let tab_id = *state.active_tab_id.get();
+    state.request_close_tab(tab_id);
+    assert!(matches!(
+        *state.pending_confirm.get(),
+        Some(PendingConfirm::CloseTab { tab_id: id, .. }) if id == tab_id
+    ));
+    let _ = h.frame();
+
+    state.cancel_confirm();
+    assert!(state.pending_confirm.get().is_none());
+    assert_eq!(*state.active_tab_id.get(), tab_id);
+
+    // 2. Undo reverts BOTH markdown source AND embedded ZIP assets + storage mode; Redo restores them
+    state.undo();
+    assert_eq!(*state.doc_asset_count.get(), 0);
+    assert_eq!(*state.doc_storage_mode.get(), StorageMode::PlainText);
+    assert!(state.resolve_asset_bitmap(&rel).is_none());
+
+    state.redo();
+    assert_eq!(*state.doc_asset_count.get(), 1);
+    assert_eq!(*state.doc_storage_mode.get(), StorageMode::CompressedZip);
+    assert!(state.resolve_asset_bitmap(&rel).is_some());
+
+    // 3. Deleting the image block and saving prunes unused assets and reverts Auto save to PlainText
+    let last_idx = state.doc_blocks.get().len() - 1;
+    state.delete_block_at(last_idx);
+    let saved_path = dir.path().join("pruned.demen");
+    state.set_storage_policy(StoragePolicy::default());
+    state.save_to_path(saved_path.to_string_lossy().into_owned());
+    assert_eq!(*state.doc_asset_count.get(), 0);
+    assert_eq!(*state.doc_storage_mode.get(), StorageMode::PlainText);
+
+    // 4. Confirm discard actually closes a dirty tab
+    state.insert_block(InsertBlockKind::Paragraph);
+    assert!(*state.doc_dirty.get());
+    let cur_id = *state.active_tab_id.get();
+    state.request_close_tab(cur_id);
+    assert!(state.pending_confirm.get().is_some());
+    state.confirm_discard();
+    assert!(state.pending_confirm.get().is_none());
+    assert_ne!(*state.active_tab_id.get(), cur_id);
+    let _ = h.frame();
+}
+
+#[test]
+fn lipos_chrome_command_palette_escape_cascade_scroll_search_and_prefs_work() {
+    use dw_ui::recent::{UiPreferences, load_preferences_from, save_preferences_to};
+    use lipos::prelude::KeyCode;
+
+    let state = UiState::new(None);
+    let mut h = make_harness(&state);
+    let _ = h.frame();
+
+    // 1. SegmentedControl & Export Dropdown two-way sync
+    state.set_view_mode_index(DocViewMode::Split.to_index());
+    assert_eq!(*state.doc_view_mode.get(), DocViewMode::Split);
+    state.doc_view_mode.set(DocViewMode::Document);
+    assert_eq!(
+        *state.view_mode_index.get(),
+        DocViewMode::Document.to_index()
+    );
+
+    state.select_export_format_by_label(DemenExportFormat::Docx.label());
+    assert_eq!(*state.doc_export_format.get(), DemenExportFormat::Docx);
+    assert_eq!(
+        state.export_format_label.get().as_str(),
+        DemenExportFormat::Docx.label()
+    );
+
+    // 2. CommandPalette + global Escape cascade (Palette -> Cell fx -> In-place Block -> Search)
+    state.open_search_bar();
+    state.select_block(Some(1));
+    state.edit_selected_block();
+    state.select_cell("tbl:q3".to_owned(), 2, 2, "1200000".to_owned());
+    state.open_command_palette();
+    let _ = h.frame();
+    assert!(*state.show_command_palette.get());
+
+    h.press(KeyCode::Escape);
+    assert!(!*state.show_command_palette.get());
+    assert!(state.doc_editing_cell.get().is_some());
+
+    h.press(KeyCode::Escape);
+    assert!(state.doc_editing_cell.get().is_none());
+
+    state.select_block(Some(1));
+    state.edit_selected_block();
+    let _ = h.frame();
+    assert!(state.doc_editing_block.get().is_some());
+    h.press(KeyCode::Escape);
+    assert!(state.doc_editing_block.get().is_none());
+
+    assert!(*state.show_search_bar.get());
+    h.press(KeyCode::Escape);
+    assert!(!*state.show_search_bar.get());
+
+    // 3. AnchoredScrollArea scrolls when clicking a bottom Outline item on a long document
+    state.select_block(None);
+    for _ in 0..10 {
+        state.insert_block(InsertBlockKind::Paragraph);
+    }
+    state.insert_block(InsertBlockKind::Heading);
+    let _ = h.frame();
+    let last_outline = {
+        let outline = state.doc_outline.get();
+        outline.get(outline.len() - 1).expect("last outline item")
+    };
+    state.select_outline_item(&last_outline);
+    let _ = h.frame();
+    assert!(
+        state.scroll_offset() > 0.0,
+        "expected AnchoredScrollArea to scroll to bottom heading, got offset {}",
+        state.scroll_offset()
+    );
+
+    // 4. Search match stepping updates active index & status label
+    state.open_search_bar();
+    state.search_query.set("Quý 3".to_owned());
+    state.update_search_matches();
+    assert!(*state.search_match_count.get() >= 2);
+    assert!(state.search_status_label.get().starts_with("1 / "));
+    state.step_search_match(1);
+    assert_eq!(*state.search_active_index.get(), 1);
+    assert!(state.search_status_label.get().starts_with("2 / "));
+
+    // 5. UI preferences round-trip to settings.json
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cfg = dir.path().join("settings.json");
+    let prefs = UiPreferences {
+        appearance: AppearancePreset::PaperDark.to_key().to_owned(),
+        show_outline: false,
+    };
+    save_preferences_to(&cfg, &prefs);
+    assert_eq!(load_preferences_from(&cfg), prefs);
+
+    // 6. Frontmatter references & References block render cleanly in Document view
+    state.new_tab_from_template(DocTemplate::Blank);
+    state.doc_source.set(
+        "---\ndemen: 1\ntitle: \"Bib Test\"\nreferences:\n  ref-a: \"Nguyễn A (2026). Demen.\"\n---\n\nXem [@ref-a].\n"
+            .to_owned(),
+    );
+    state.refresh_render_only();
+    assert_eq!(state.doc_frontmatter_bib.get().len(), 1);
+    assert!(state.doc_diagnostics.get().is_empty());
     let _ = h.frame();
 }

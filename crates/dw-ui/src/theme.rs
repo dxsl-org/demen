@@ -41,6 +41,27 @@ impl AppearancePreset {
         }
     }
 
+    pub fn to_key(self) -> &'static str {
+        match self {
+            AppearancePreset::CellosLight => "cellos_light",
+            AppearancePreset::PaperLight => "paper_light",
+            AppearancePreset::PaperDark => "paper_dark",
+            AppearancePreset::CellosDark => "cellos_dark",
+            AppearancePreset::CellosSystem => "cellos_system",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key.trim() {
+            "cellos_light" => Some(AppearancePreset::CellosLight),
+            "paper_light" => Some(AppearancePreset::PaperLight),
+            "paper_dark" => Some(AppearancePreset::PaperDark),
+            "cellos_dark" => Some(AppearancePreset::CellosDark),
+            "cellos_system" => Some(AppearancePreset::CellosSystem),
+            _ => None,
+        }
+    }
+
     pub fn next(self) -> Self {
         match self {
             AppearancePreset::CellosLight => AppearancePreset::PaperLight,
@@ -73,7 +94,10 @@ impl AppearancePreset {
     }
 
     fn is_paper(self) -> bool {
-        matches!(self, AppearancePreset::PaperLight | AppearancePreset::PaperDark)
+        matches!(
+            self,
+            AppearancePreset::PaperLight | AppearancePreset::PaperDark
+        )
     }
 
     pub fn accent_color(self, sys: SystemPalette) -> Color {

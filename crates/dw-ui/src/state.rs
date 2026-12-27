@@ -1,7 +1,7 @@
 //! Reactive state, multi-tab workspace, undo/redo, ZIP image assets,
 //! fullscreen slide presentation, search/replace, and `.demen` office actions.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::rc::Rc;
@@ -9,20 +9,20 @@ use std::rc::Rc;
 use dw_doc::{
     DemenContainer, DemenExportFormat, StorageMode, StoragePolicy, add_asset, add_sheet_column,
     add_sheet_row, calc::col_to_letters, delete_block, delete_sheet_column, delete_sheet_row,
-    encode_bgra_to_png, insert_block_after, move_block, rasterize_svg_to_bgra,
+    encode_bgra_to_png, insert_block_after, insert_sheet_row_at, move_block, prune_unused_assets,
     replace_block_source, set_sheet_column_format, update_frontmatter_title,
 };
+use lipos::CloseHandle;
 use lipos::model::{ModelRc, VecModel};
 use lipos::prelude::{Bitmap, FocusHandle, Signal};
 use lipos::theme::SystemPalette;
 
-use crate::document_engine::{
-    self, DocumentSnapshot, OutlineItem, RenderedBlock, SheetCellView,
-};
-use crate::recent;
+use crate::document_engine::{self, DocumentSnapshot, OutlineItem, RenderedBlock, SheetCellView};
+use crate::recent::{self, UiPreferences};
 use crate::runtime::{DialogBridge, UiMsg};
 use crate::templates::{DocTemplate, InsertBlockKind};
 use crate::theme::AppearancePreset;
+use crate::views::scroll::BlockAnchors;
 
 const MAX_UNDO: usize = 50;
 
@@ -51,6 +51,43 @@ impl DocViewMode {
             DocViewMode::Slides => "Trình chiếu",
         }
     }
+
+    pub fn to_index(self) -> i32 {
+        match self {
+            DocViewMode::Document => 0,
+            DocViewMode::Split => 1,
+            DocViewMode::Source => 2,
+            DocViewMode::Slides => 3,
+        }
+    }
+
+    pub fn from_index(idx: i32) -> Self {
+        match idx {
+            1 => DocViewMode::Split,
+            2 => DocViewMode::Source,
+            3 => DocViewMode::Slides,
+            _ => DocViewMode::Document,
+        }
+    }
+}
+
+/// Snapshot stored on undo/redo stacks so source text, embedded ZIP assets, and storage mode
+/// revert and restore atomically.
+#[derive(Clone)]
+pub struct UndoSnapshot {
+    pub source: String,
+    pub assets: BTreeMap<String, Vec<u8>>,
+    pub storage_mode: StorageMode,
+}
+
+/// A single case-insensitive match `(start_byte, end_byte, containing_block_index)`.
+pub type SearchMatch = (usize, usize, Option<usize>);
+
+/// Pending unsaved-changes confirmation modal state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PendingConfirm {
+    CloseTab { tab_id: u64, title: String },
+    QuitApp { dirty_count: usize },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,8 +111,8 @@ pub struct DocumentTab {
     pub view_mode: DocViewMode,
     pub active_slide: usize,
     pub selected_block: Option<usize>,
-    pub undo_stack: Vec<String>,
-    pub redo_stack: Vec<String>,
+    pub undo_stack: Vec<UndoSnapshot>,
+    pub redo_stack: Vec<UndoSnapshot>,
 }
 
 #[derive(Clone)]
@@ -124,6 +161,12 @@ pub enum UiDocBlock {
         title: String,
         layout: String,
     },
+    References {
+        block_index: usize,
+        raw_source: String,
+        title: String,
+        items: Vec<String>,
+    },
     ThematicBreak {
         block_index: usize,
         raw_source: String,
@@ -139,6 +182,7 @@ impl UiDocBlock {
             | UiDocBlock::Visual { block_index, .. }
             | UiDocBlock::Code { block_index, .. }
             | UiDocBlock::SlideRef { block_index, .. }
+            | UiDocBlock::References { block_index, .. }
             | UiDocBlock::ThematicBreak { block_index, .. } => *block_index,
         }
     }
@@ -151,6 +195,7 @@ impl UiDocBlock {
             | UiDocBlock::Visual { raw_source, .. }
             | UiDocBlock::Code { raw_source, .. }
             | UiDocBlock::SlideRef { raw_source, .. }
+            | UiDocBlock::References { raw_source, .. }
             | UiDocBlock::ThematicBreak { raw_source, .. } => raw_source,
         }
     }
@@ -163,6 +208,7 @@ impl UiDocBlock {
             UiDocBlock::Visual { id, .. } => id.clone(),
             UiDocBlock::Code { lang, .. } => format!("Khối mã {lang}"),
             UiDocBlock::SlideRef { slide_index, .. } => format!("Slide #{}", slide_index + 1),
+            UiDocBlock::References { title, .. } => title.clone(),
             UiDocBlock::ThematicBreak { .. } => "Đường phân cách".to_owned(),
         }
     }
@@ -199,15 +245,20 @@ pub struct ActiveBlockEdit {
 #[derive(Clone)]
 pub struct UiState {
     pub bridge: Option<DialogBridge>,
+    pub close_handle: Rc<RefCell<Option<CloseHandle>>>,
     pub appearance: Signal<AppearancePreset>,
     pub system_palette: Signal<SystemPalette>,
     pub toast_message: Signal<String>,
     pub toast_is_error: Signal<bool>,
+    pub toast_timer_running: Signal<bool>,
+    pub pending_confirm: Signal<Option<PendingConfirm>>,
+    pub pending_close_after_save: Rc<RefCell<Option<u64>>>,
 
     // Focus handles for instant keyboard ergonomics
     pub formula_focus: FocusHandle,
     pub block_editor_focus: FocusHandle,
     pub search_focus: FocusHandle,
+    pub command_palette_focus: FocusHandle,
 
     // Multi-tab document state
     pub next_tab_id: Rc<RefCell<u64>>,
@@ -223,8 +274,10 @@ pub struct UiState {
     pub doc_storage_policy: Signal<StoragePolicy>,
     pub doc_dirty: Signal<bool>,
     pub doc_view_mode: Signal<DocViewMode>,
+    pub view_mode_index: Signal<i32>,
     pub doc_blocks: Signal<ModelRc<UiDocBlock>>,
     pub doc_outline: Signal<ModelRc<OutlineItem>>,
+    pub doc_frontmatter_bib: Signal<ModelRc<String>>,
     pub doc_diagnostics: Signal<ModelRc<String>>,
     pub doc_slides: Signal<ModelRc<UiSlideItem>>,
     pub doc_active_slide: Signal<usize>,
@@ -233,8 +286,12 @@ pub struct UiState {
     pub doc_asset_bitmaps: Rc<RefCell<HashMap<String, Bitmap>>>,
     pub doc_asset_count: Signal<usize>,
     pub slide_presentation_fullscreen: Signal<bool>,
+    pub doc_block_anchors: BlockAnchors,
+    pub doc_scroll_to_block: Signal<Option<(usize, u64)>>,
+    pub doc_scroll_nonce: Rc<Cell<u64>>,
+    pub doc_scroll_offset: Rc<Cell<f32>>,
 
-    // Contextual editors & drawers
+    // Contextual editors, command palette & drawers
     pub doc_editing_cell: Signal<Option<ActiveCellEdit>>,
     pub doc_cell_formula: Signal<String>,
     pub doc_editing_block: Signal<Option<ActiveBlockEdit>>,
@@ -243,14 +300,20 @@ pub struct UiState {
     pub show_outline: Signal<bool>,
     pub show_recent_drawer: Signal<bool>,
     pub show_interop_drawer: Signal<bool>,
+    pub show_command_palette: Signal<bool>,
+    pub command_palette_query: Signal<String>,
     pub show_search_bar: Signal<bool>,
     pub search_query: Signal<String>,
     pub replace_query: Signal<String>,
     pub search_match_count: Signal<usize>,
+    pub search_matches: Rc<RefCell<Vec<SearchMatch>>>,
+    pub search_active_index: Signal<usize>,
+    pub search_status_label: Signal<String>,
     pub recent_paths: Signal<ModelRc<String>>,
     pub doc_paste_input: Signal<String>,
     pub doc_copy_tsv_output: Signal<String>,
     pub doc_export_format: Signal<DemenExportFormat>,
+    pub export_format_label: Signal<String>,
     pub can_undo: Signal<bool>,
     pub can_redo: Signal<bool>,
 }
@@ -282,14 +345,19 @@ impl UiState {
 
         let state = Self {
             bridge,
+            close_handle: Rc::new(RefCell::new(None)),
             appearance: Signal::new(AppearancePreset::CellosLight),
             system_palette: Signal::new(SystemPalette::Light),
             toast_message: Signal::new(String::new()),
             toast_is_error: Signal::new(false),
+            toast_timer_running: Signal::new(false),
+            pending_confirm: Signal::new(None),
+            pending_close_after_save: Rc::new(RefCell::new(None)),
 
             formula_focus: FocusHandle::new(),
             block_editor_focus: FocusHandle::new(),
             search_focus: FocusHandle::new(),
+            command_palette_focus: FocusHandle::new(),
 
             next_tab_id: Rc::new(RefCell::new(2)),
             tabs: Rc::new(RefCell::new(vec![initial_tab])),
@@ -303,8 +371,10 @@ impl UiState {
             doc_storage_policy: Signal::new(StoragePolicy::default()),
             doc_dirty: Signal::new(false),
             doc_view_mode: Signal::new(DocViewMode::Document),
+            view_mode_index: Signal::new(DocViewMode::Document.to_index()),
             doc_blocks: Signal::new(ModelRc::new(VecModel::default())),
             doc_outline: Signal::new(ModelRc::new(VecModel::default())),
+            doc_frontmatter_bib: Signal::new(ModelRc::new(VecModel::default())),
             doc_diagnostics: Signal::new(ModelRc::new(VecModel::default())),
             doc_slides: Signal::new(ModelRc::new(VecModel::default())),
             doc_active_slide: Signal::new(0),
@@ -313,6 +383,10 @@ impl UiState {
             doc_asset_bitmaps: Rc::new(RefCell::new(HashMap::new())),
             doc_asset_count: Signal::new(0),
             slide_presentation_fullscreen: Signal::new(false),
+            doc_block_anchors: Rc::new(RefCell::new(HashMap::new())),
+            doc_scroll_to_block: Signal::new(None),
+            doc_scroll_nonce: Rc::new(Cell::new(0)),
+            doc_scroll_offset: Rc::new(Cell::new(0.0)),
 
             doc_editing_cell: Signal::new(None),
             doc_cell_formula: Signal::new(String::new()),
@@ -322,21 +396,77 @@ impl UiState {
             show_outline: Signal::new(true),
             show_recent_drawer: Signal::new(false),
             show_interop_drawer: Signal::new(false),
+            show_command_palette: Signal::new(false),
+            command_palette_query: Signal::new(String::new()),
             show_search_bar: Signal::new(false),
             search_query: Signal::new(String::new()),
             replace_query: Signal::new(String::new()),
             search_match_count: Signal::new(0),
+            search_matches: Rc::new(RefCell::new(Vec::new())),
+            search_active_index: Signal::new(0),
+            search_status_label: Signal::new("0 khớp".to_owned()),
             recent_paths: Signal::new(ModelRc::new(VecModel::default())),
             doc_paste_input: Signal::new(String::new()),
             doc_copy_tsv_output: Signal::new(String::new()),
             doc_export_format: Signal::new(DemenExportFormat::default()),
+            export_format_label: Signal::new(DemenExportFormat::default().label().to_owned()),
             can_undo: Signal::new(false),
             can_redo: Signal::new(false),
         };
 
+        // Keep SegmentedControl index synced whenever `doc_view_mode` is set directly.
+        {
+            let vm = state.doc_view_mode.clone();
+            let vmi = state.view_mode_index.clone();
+            let sub = state.doc_view_mode.subscribe(move || {
+                let target = vm.get().to_index();
+                if *vmi.get() != target {
+                    vmi.set(target);
+                }
+            });
+            state.doc_view_mode.keep(sub);
+        }
+
+        // Keep export Dropdown label synced whenever `doc_export_format` changes.
+        {
+            let ef = state.doc_export_format.clone();
+            let efl = state.export_format_label.clone();
+            let sub = state.doc_export_format.subscribe(move || {
+                let target = ef.get().label().to_owned();
+                if *efl.get() != target {
+                    efl.set(target);
+                }
+            });
+            state.doc_export_format.keep(sub);
+        }
+
         state.refresh_render_only();
         state.rebuild_tabs_model();
         state
+    }
+
+    pub fn attach_close_handle(&self, handle: CloseHandle) {
+        *self.close_handle.borrow_mut() = Some(handle);
+    }
+
+    pub fn load_preferences(&self) {
+        let prefs = recent::load_preferences();
+        if let Some(preset) = AppearancePreset::from_key(&prefs.appearance) {
+            self.appearance.set(preset);
+        }
+        self.show_outline.set(prefs.show_outline);
+        self.refresh_render_only();
+    }
+
+    fn persist_preferences_if_live(&self) {
+        if self.bridge.is_none() {
+            return;
+        }
+        let prefs = UiPreferences {
+            appearance: self.appearance.get().to_key().to_owned(),
+            show_outline: *self.show_outline.get(),
+        };
+        recent::save_preferences(&prefs);
     }
 
     pub fn resolved_palette(&self) -> SystemPalette {
@@ -352,6 +482,7 @@ impl UiState {
     pub fn set_appearance(&self, preset: AppearancePreset) {
         self.appearance.set(preset);
         self.refresh_render_only();
+        self.persist_preferences_if_live();
     }
 
     pub fn cycle_appearance(&self) {
@@ -359,14 +490,86 @@ impl UiState {
         self.set_appearance(next);
     }
 
+    pub fn toggle_outline(&self) {
+        self.show_outline.update(|v| *v = !*v);
+        self.persist_preferences_if_live();
+    }
+
+    pub fn set_view_mode(&self, mode: DocViewMode) {
+        self.doc_view_mode.set(mode);
+        self.view_mode_index.set(mode.to_index());
+        self.sync_active_tab_from_signals();
+    }
+
+    pub fn set_view_mode_index(&self, idx: i32) {
+        self.set_view_mode(DocViewMode::from_index(idx));
+    }
+
+    pub fn select_export_format_by_label(&self, label: &str) {
+        if let Some(fmt) = DemenExportFormat::ALL
+            .into_iter()
+            .find(|f| f.label() == label)
+        {
+            self.doc_export_format.set(fmt);
+            self.export_format_label.set(fmt.label().to_owned());
+        }
+    }
+
+    pub fn open_command_palette(&self) {
+        self.command_palette_query.set(String::new());
+        self.show_command_palette.set(true);
+        self.command_palette_focus.focus();
+    }
+
+    pub fn close_command_palette(&self) {
+        self.show_command_palette.set(false);
+        self.command_palette_query.set(String::new());
+    }
+
     pub fn show_toast(&self, msg: impl Into<String>, is_error: bool) {
         self.toast_is_error.set(is_error);
         self.toast_message.set(msg.into());
+        self.toast_timer_running.set(false);
+        self.toast_timer_running.set(true);
     }
 
     pub fn clear_toast(&self) {
+        self.toast_timer_running.set(false);
         self.toast_message.set(String::new());
         self.toast_is_error.set(false);
+    }
+
+    pub fn request_scroll_to_block(&self, block_index: usize) {
+        let next = self.doc_scroll_nonce.get().wrapping_add(1).max(1);
+        self.doc_scroll_nonce.set(next);
+        self.doc_scroll_to_block.set(Some((block_index, next)));
+    }
+
+    pub fn scroll_offset(&self) -> f32 {
+        self.doc_scroll_offset.get()
+    }
+
+    pub fn handle_global_escape(&self) {
+        if self.pending_confirm.get().is_some() {
+            self.cancel_confirm();
+        } else if *self.show_command_palette.get() {
+            self.close_command_palette();
+        } else if self.doc_editing_cell.get().is_some() {
+            self.doc_editing_cell.set(None);
+        } else if self.doc_editing_block.get().is_some() {
+            self.cancel_block_edit();
+        } else if *self.show_search_bar.get() {
+            self.show_search_bar.set(false);
+        } else if *self.show_recent_drawer.get() {
+            self.show_recent_drawer.set(false);
+        } else if *self.show_interop_drawer.get() {
+            self.show_interop_drawer.set(false);
+        } else if *self.doc_view_mode.get() == DocViewMode::Slides {
+            self.doc_view_mode.set(DocViewMode::Document);
+            self.sync_active_tab_from_signals();
+        } else if self.doc_selected_block.get().is_some() {
+            self.select_block(None);
+        }
     }
 
     pub fn load_recent(&self) {
@@ -508,16 +711,90 @@ impl UiState {
             return;
         }
         self.sync_active_tab_from_signals();
-        let found = self
-            .tabs
-            .borrow()
-            .iter()
-            .find(|t| t.id == tab_id)
-            .cloned();
+        let found = self.tabs.borrow().iter().find(|t| t.id == tab_id).cloned();
         if let Some(tab) = found {
             self.load_tab_into_signals(&tab);
             self.refresh_render_only();
             self.rebuild_tabs_model();
+        }
+    }
+
+    /// Requests closing `tab_id`: if the tab has unsaved changes, opens the confirmation modal;
+    /// otherwise closes immediately.
+    pub fn request_close_tab(&self, tab_id: u64) {
+        self.sync_active_tab_from_signals();
+        let dirty_title = self
+            .tabs
+            .borrow()
+            .iter()
+            .find(|t| t.id == tab_id && t.dirty)
+            .map(|t| t.title.clone());
+        if let Some(title) = dirty_title {
+            self.pending_confirm
+                .set(Some(PendingConfirm::CloseTab { tab_id, title }));
+        } else {
+            self.close_tab(tab_id);
+        }
+    }
+
+    /// Requests exiting Demen: if any open tab has unsaved changes, opens the confirmation modal;
+    /// otherwise closes the window immediately.
+    pub fn request_quit_app(&self) {
+        self.sync_active_tab_from_signals();
+        let dirty_count = self.tabs.borrow().iter().filter(|t| t.dirty).count();
+        if dirty_count > 0 {
+            self.pending_confirm
+                .set(Some(PendingConfirm::QuitApp { dirty_count }));
+        } else if let Some(handle) = self.close_handle.borrow().as_ref() {
+            handle.close();
+        }
+    }
+
+    pub fn cancel_confirm(&self) {
+        self.pending_confirm.set(None);
+        *self.pending_close_after_save.borrow_mut() = None;
+    }
+
+    pub fn confirm_discard(&self) {
+        let Some(action) = self.pending_confirm.get().clone() else {
+            return;
+        };
+        self.pending_confirm.set(None);
+        match action {
+            PendingConfirm::CloseTab { tab_id, .. } => self.close_tab(tab_id),
+            PendingConfirm::QuitApp { .. } => {
+                if let Some(handle) = self.close_handle.borrow().as_ref() {
+                    handle.close();
+                }
+            }
+        }
+    }
+
+    pub fn confirm_save_and_close(&self) {
+        let Some(action) = self.pending_confirm.get().clone() else {
+            return;
+        };
+        self.pending_confirm.set(None);
+        match action {
+            PendingConfirm::CloseTab { tab_id, .. } => {
+                if *self.active_tab_id.get() != tab_id {
+                    self.switch_tab(tab_id);
+                }
+                if let Some(path) = self.doc_path.get().clone() {
+                    self.save_to_path(path);
+                    if !*self.doc_dirty.get() {
+                        self.close_tab(tab_id);
+                    }
+                } else {
+                    *self.pending_close_after_save.borrow_mut() = Some(tab_id);
+                    self.pick_save_file();
+                }
+            }
+            PendingConfirm::QuitApp { .. } => {
+                if let Some(handle) = self.close_handle.borrow().as_ref() {
+                    handle.close();
+                }
+            }
         }
     }
 
@@ -615,7 +892,8 @@ impl UiState {
                     self.apply_snapshot(snapshot);
                     self.rebuild_tabs_model();
                     let recent_list = recent::record_recent_path(Path::new(&path));
-                    self.recent_paths.set(ModelRc::new(VecModel::from(recent_list)));
+                    self.recent_paths
+                        .set(ModelRc::new(VecModel::from(recent_list)));
                     self.show_recent_drawer.set(false);
                     self.show_toast(format!("Đã mở {path}"), false);
                 }
@@ -646,7 +924,7 @@ impl UiState {
                         path: None,
                         source: container.source,
                         assets: container.assets,
-                        storage_mode: StorageMode::PlainText,
+                        storage_mode: container.mode,
                         storage_policy: StoragePolicy::default(),
                         dirty: true,
                         view_mode: if lower.ends_with(".pptx") && !snapshot.slides.is_empty() {
@@ -714,6 +992,9 @@ impl UiState {
             return None;
         };
 
+        let prev_source = self.doc_source.get().clone();
+        self.push_undo_snapshot(prev_source.clone());
+
         let (rel_path, asset_total) = {
             let active_id = *self.active_tab_id.get();
             let mut tabs = self.tabs.borrow_mut();
@@ -732,9 +1013,8 @@ impl UiState {
         let clean_alt = alt_text.replace(['[', ']', '\r', '\n'], " ");
         let snippet = format!("![{}]({rel_path})", clean_alt.trim());
 
-        let source = self.doc_source.get().clone();
         let after = *self.doc_selected_block.get();
-        match insert_block_after(&source, after, &snippet) {
+        match insert_block_after(&prev_source, after, &snippet) {
             Ok(updated) => {
                 let inserted_idx = after.map(|i| i + 1).or_else(|| {
                     dw_doc::parse(&updated)
@@ -742,7 +1022,7 @@ impl UiState {
                         .and_then(|d| d.blocks.len().checked_sub(1))
                 });
                 self.doc_selected_block.set(inserted_idx);
-                self.commit_source_change(updated, true);
+                self.commit_source_change(updated, false);
                 self.show_toast(
                     format!("Đã chèn {rel_path} (sẽ tự đóng gói ZIP khi lưu .demen)."),
                     false,
@@ -794,13 +1074,22 @@ impl UiState {
         let active_id = *self.active_tab_id.get();
         let mut tabs = self.tabs.borrow_mut();
         if let Some(tab) = tabs.iter_mut().find(|t| t.id == active_id) {
-            if tab.undo_stack.last().is_some_and(|s| s == &previous_source) {
+            let snap = UndoSnapshot {
+                source: previous_source,
+                assets: tab.assets.clone(),
+                storage_mode: tab.storage_mode,
+            };
+            if tab
+                .undo_stack
+                .last()
+                .is_some_and(|s| s.source == snap.source && s.assets.len() == snap.assets.len())
+            {
                 return;
             }
             if tab.undo_stack.len() >= MAX_UNDO {
                 tab.undo_stack.remove(0);
             }
-            tab.undo_stack.push(previous_source);
+            tab.undo_stack.push(snap);
             tab.redo_stack.clear();
             self.can_undo.set(true);
             self.can_redo.set(false);
@@ -836,7 +1125,11 @@ impl UiState {
                     || tab.source.lines().count() != new_src.lines().count()
                     || new_src.len().abs_diff(tab.source.len()) >= 16;
                 if boundary {
-                    let prev = tab.source.clone();
+                    let prev = UndoSnapshot {
+                        source: tab.source.clone(),
+                        assets: tab.assets.clone(),
+                        storage_mode: tab.storage_mode,
+                    };
                     if tab.undo_stack.len() >= MAX_UNDO {
                         tab.undo_stack.remove(0);
                     }
@@ -866,9 +1159,15 @@ impl UiState {
             let Some(prev) = tab.undo_stack.pop() else {
                 return;
             };
-            let cur = self.doc_source.get().clone();
+            let cur = UndoSnapshot {
+                source: self.doc_source.get().clone(),
+                assets: tab.assets.clone(),
+                storage_mode: *self.doc_storage_mode.get(),
+            };
             tab.redo_stack.push(cur);
-            tab.source = prev.clone();
+            tab.source = prev.source.clone();
+            tab.assets = prev.assets.clone();
+            tab.storage_mode = prev.storage_mode;
             tab.dirty = true;
             self.can_undo.set(!tab.undo_stack.is_empty());
             self.can_redo.set(true);
@@ -876,8 +1175,10 @@ impl UiState {
         };
         self.doc_editing_cell.set(None);
         self.doc_editing_block.set(None);
-        self.doc_source.set(restored);
+        self.doc_source.set(restored.source);
+        self.doc_storage_mode.set(restored.storage_mode);
         self.doc_dirty.set(true);
+        self.rebuild_asset_bitmap_cache();
         self.refresh_render_only();
         self.update_search_matches();
         self.sync_active_tab_from_signals();
@@ -894,9 +1195,15 @@ impl UiState {
             let Some(next) = tab.redo_stack.pop() else {
                 return;
             };
-            let cur = self.doc_source.get().clone();
+            let cur = UndoSnapshot {
+                source: self.doc_source.get().clone(),
+                assets: tab.assets.clone(),
+                storage_mode: *self.doc_storage_mode.get(),
+            };
             tab.undo_stack.push(cur);
-            tab.source = next.clone();
+            tab.source = next.source.clone();
+            tab.assets = next.assets.clone();
+            tab.storage_mode = next.storage_mode;
             tab.dirty = true;
             self.can_undo.set(true);
             self.can_redo.set(!tab.redo_stack.is_empty());
@@ -904,8 +1211,10 @@ impl UiState {
         };
         self.doc_editing_cell.set(None);
         self.doc_editing_block.set(None);
-        self.doc_source.set(restored);
+        self.doc_source.set(restored.source);
+        self.doc_storage_mode.set(restored.storage_mode);
         self.doc_dirty.set(true);
+        self.rebuild_asset_bitmap_cache();
         self.refresh_render_only();
         self.update_search_matches();
         self.sync_active_tab_from_signals();
@@ -923,12 +1232,58 @@ impl UiState {
     pub fn update_search_matches(&self) {
         let needle = self.search_query.get().clone();
         if needle.is_empty() {
+            self.search_matches.borrow_mut().clear();
             self.search_match_count.set(0);
+            self.search_active_index.set(0);
+            self.search_status_label.set("0 khớp".to_owned());
             return;
         }
         let haystack = self.doc_source.get().clone();
-        let count = count_case_insensitive(&haystack, &needle);
+        let spans: Vec<(usize, usize)> = dw_doc::parse(&haystack)
+            .ok()
+            .map(|d| {
+                d.blocks
+                    .iter()
+                    .map(|b| (b.span().start, b.span().end))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let hits = collect_matches_case_insensitive(&haystack, &needle, &spans);
+        let count = hits.len();
+        *self.search_matches.borrow_mut() = hits;
         self.search_match_count.set(count);
+        if count == 0 {
+            self.search_active_index.set(0);
+            self.search_status_label.set("0 khớp".to_owned());
+        } else {
+            let cur = (*self.search_active_index.get()).min(count - 1);
+            self.search_active_index.set(cur);
+            self.search_status_label
+                .set(format!("{} / {count} khớp", cur + 1));
+        }
+    }
+
+    pub fn step_search_match(&self, delta: isize) {
+        let len = self.search_matches.borrow().len();
+        if len == 0 {
+            self.update_search_matches();
+            if self.search_matches.borrow().is_empty() {
+                return;
+            }
+        }
+        let len = self.search_matches.borrow().len();
+        let cur = *self.search_active_index.get() as isize;
+        let next = (cur + delta).rem_euclid(len as isize) as usize;
+        self.search_active_index.set(next);
+        self.search_status_label
+            .set(format!("{} / {len} khớp", next + 1));
+        if let Some(&(_, _, Some(block_idx))) = self.search_matches.borrow().get(next) {
+            if *self.doc_view_mode.get() == DocViewMode::Slides {
+                self.set_view_mode(DocViewMode::Document);
+            }
+            self.select_block(Some(block_idx));
+            self.request_scroll_to_block(block_idx);
+        }
     }
 
     pub fn replace_next(&self) {
@@ -936,12 +1291,21 @@ impl UiState {
         if needle.is_empty() {
             return;
         }
-        let replacement = self.replace_query.get().clone();
-        let haystack = self.doc_source.get().clone();
-        let Some((start, end)) = find_next_case_insensitive(&haystack, &needle) else {
+        self.update_search_matches();
+        let active = *self.search_active_index.get();
+        let span_opt = {
+            let matches = self.search_matches.borrow();
+            matches.get(active).or_else(|| matches.first()).copied()
+        };
+        let Some((start, end, _)) = span_opt else {
             self.show_toast("Không tìm thấy chuỗi cần thay thế.", true);
             return;
         };
+        let replacement = self.replace_query.get().clone();
+        let haystack = self.doc_source.get().clone();
+        if end > haystack.len() || start > end {
+            return;
+        }
         let mut updated = String::with_capacity(haystack.len() + replacement.len());
         updated.push_str(&haystack[..start]);
         updated.push_str(&replacement);
@@ -1013,26 +1377,62 @@ impl UiState {
         }
     }
 
-    /// Applies current formula-bar edit and moves selection down one row in the same column.
-    pub fn apply_cell_edit_and_advance(&self) {
+    /// Applies current formula-bar edit and moves selection by `(d_row, d_col)` within the sheet.
+    pub fn apply_cell_edit_and_move(&self, d_row: isize, d_col: isize) {
+        if self.doc_editing_cell.get().is_none() {
+            return;
+        }
+        self.apply_cell_edit();
+        self.move_active_cell(d_row, d_col);
+    }
+
+    /// Moves active spreadsheet cell selection by `(d_row, d_col)` without editing.
+    pub fn move_active_cell(&self, d_row: isize, d_col: isize) {
         let Some(target) = self.doc_editing_cell.get().clone() else {
             return;
         };
-        self.apply_cell_edit();
-        let next_row = target.row + 1;
+        let next_row = (target.row as isize + d_row).max(1) as usize;
+        let next_col = (target.col as isize + d_col).max(0) as usize;
         let next_raw = {
             let blocks = self.doc_blocks.get();
-            (0..blocks.len()).filter_map(|i| blocks.get(i)).find_map(|b| match b {
-                UiDocBlock::Sheet { id, rows, .. } if id == target.sheet_id => {
-                    rows.get(next_row - 2)
-                        .and_then(|r| r.get(target.col))
-                        .map(|c| c.raw.clone())
-                }
-                _ => None,
-            })
+            (0..blocks.len())
+                .filter_map(|i| blocks.get(i))
+                .find_map(|b| match b {
+                    UiDocBlock::Sheet {
+                        id, headers, rows, ..
+                    } if id == target.sheet_id => {
+                        if next_row == 1 {
+                            headers.get(next_col).cloned()
+                        } else {
+                            rows.get(next_row - 2)
+                                .and_then(|r| r.get(next_col))
+                                .map(|c| c.raw.clone())
+                        }
+                    }
+                    _ => None,
+                })
         };
         if let Some(raw) = next_raw {
-            self.select_cell(target.sheet_id, next_row, target.col, raw);
+            self.select_cell(target.sheet_id, next_row, next_col, raw);
+        }
+    }
+
+    /// Applies current formula-bar edit and moves selection down one row in the same column.
+    pub fn apply_cell_edit_and_advance(&self) {
+        self.apply_cell_edit_and_move(1, 0);
+    }
+
+    pub fn insert_row_at(&self, sheet_id: &str, row_1based: usize) {
+        let source = self.doc_source.get().clone();
+        match insert_sheet_row_at(&source, sheet_id, row_1based, None) {
+            Ok(updated) => {
+                self.commit_source_change(updated, true);
+                self.show_toast(
+                    format!("Đã chèn dòng mới tại vị trí {row_1based} trong {sheet_id}."),
+                    false,
+                );
+            }
+            Err(e) => self.show_toast(format!("Không chèn được dòng: {e}"), true),
         }
     }
 
@@ -1108,7 +1508,10 @@ impl UiState {
                 self.doc_editing_cell.set(None);
                 self.commit_source_change(updated, true);
                 self.show_toast(
-                    format!("Đã xóa cột {} trong {sheet_id}.", col_to_letters(col_0based)),
+                    format!(
+                        "Đã xóa cột {} trong {sheet_id}.",
+                        col_to_letters(col_0based)
+                    ),
                     false,
                 );
             }
@@ -1168,10 +1571,8 @@ impl UiState {
     pub fn start_block_edit(&self, block_index: usize, label: String, raw_source: String) {
         self.doc_editing_cell.set(None);
         self.doc_selected_block.set(Some(block_index));
-        self.doc_editing_block.set(Some(ActiveBlockEdit {
-            block_index,
-            label,
-        }));
+        self.doc_editing_block
+            .set(Some(ActiveBlockEdit { block_index, label }));
         self.doc_block_draft.set(raw_source);
         self.block_editor_focus.focus();
     }
@@ -1211,6 +1612,16 @@ impl UiState {
     pub fn cancel_block_edit(&self) {
         self.doc_editing_block.set(None);
         self.doc_block_draft.set(String::new());
+    }
+
+    pub fn append_draft_snippet(&self, snippet: &str) {
+        self.doc_block_draft.update(|draft| {
+            if !draft.is_empty() && !draft.ends_with([' ', '\n']) && !snippet.starts_with('\n') {
+                draft.push(' ');
+            }
+            draft.push_str(snippet);
+        });
+        self.block_editor_focus.focus();
     }
 
     pub fn insert_block(&self, kind: InsertBlockKind) {
@@ -1277,9 +1688,16 @@ impl UiState {
 
     pub fn select_outline_item(&self, item: &OutlineItem) {
         self.doc_selected_block.set(Some(item.block_index));
-        if let Some(slide_idx) = item.slide_index {
+        if *self.doc_view_mode.get() == DocViewMode::Slides {
+            if let Some(slide_idx) = item.slide_index {
+                self.doc_active_slide.set(slide_idx);
+            } else {
+                self.set_view_mode(DocViewMode::Document);
+            }
+        } else if let Some(slide_idx) = item.slide_index {
             self.doc_active_slide.set(slide_idx);
         }
+        self.request_scroll_to_block(item.block_index);
     }
 
     // --- Presentation & Slide Navigation ---
@@ -1367,24 +1785,31 @@ impl UiState {
     pub fn save_to_path(&self, path: String) {
         self.sync_active_tab_from_signals();
         let active_id = *self.active_tab_id.get();
-        let container = {
-            let tabs = self.tabs.borrow();
-            let Some(tab) = tabs.iter().find(|t| t.id == active_id) else {
+        let source = self.doc_source.get().clone();
+        let (container, pruned_count) = {
+            let mut tabs = self.tabs.borrow_mut();
+            let Some(tab) = tabs.iter_mut().find(|t| t.id == active_id) else {
                 return;
             };
-            DemenContainer {
-                source: self.doc_source.get().clone(),
+            let pruned = prune_unused_assets(&source, &mut tab.assets);
+            let container = DemenContainer {
+                source: source.clone(),
                 assets: tab.assets.clone(),
                 mode: *self.doc_storage_mode.get(),
-            }
-        };
-        let requested_policy = *self.doc_storage_policy.get();
-        let effective_policy =
-            if !container.assets.is_empty() && matches!(requested_policy, StoragePolicy::PlainText) {
-                StoragePolicy::AlwaysCompressed
-            } else {
-                requested_policy
             };
+            (container, pruned)
+        };
+        if pruned_count > 0 {
+            self.rebuild_asset_bitmap_cache();
+        }
+        let requested_policy = *self.doc_storage_policy.get();
+        let effective_policy = if !container.assets.is_empty()
+            && matches!(requested_policy, StoragePolicy::PlainText)
+        {
+            StoragePolicy::AlwaysCompressed
+        } else {
+            requested_policy
+        };
 
         match document_engine::save_demen_file(Path::new(&path), &container, effective_policy) {
             Ok(saved_mode) => {
@@ -1394,12 +1819,18 @@ impl UiState {
                 self.sync_active_tab_from_signals();
                 self.rebuild_tabs_model();
                 let recent_list = recent::record_recent_path(Path::new(&path));
-                self.recent_paths.set(ModelRc::new(VecModel::from(recent_list)));
+                self.recent_paths
+                    .set(ModelRc::new(VecModel::from(recent_list)));
                 let mode_label = match saved_mode {
                     StorageMode::PlainText => "UTF-8 thuần".to_owned(),
-                    StorageMode::CompressedZip => format!("ZIP nén · {} ảnh", container.assets.len()),
+                    StorageMode::CompressedZip => {
+                        format!("ZIP nén · {} ảnh", container.assets.len())
+                    }
                 };
                 self.show_toast(format!("Đã lưu {path} ({mode_label})."), false);
+                if let Some(close_id) = self.pending_close_after_save.borrow_mut().take() {
+                    self.close_tab(close_id);
+                }
             }
             Err(e) => self.show_toast(format!("Lỗi lưu tệp: {e}"), true),
         }
@@ -1452,7 +1883,10 @@ impl UiState {
                 self.update_search_matches();
                 self.sync_active_tab_from_signals();
                 self.rebuild_tabs_model();
-                self.show_toast("Đã dán và chuyển đổi dữ liệu từ Clipboard vào .demen.", false);
+                self.show_toast(
+                    "Đã dán và chuyển đổi dữ liệu từ Clipboard vào .demen.",
+                    false,
+                );
                 true
             }
             Err(e) => {
@@ -1484,7 +1918,10 @@ impl UiState {
     }
 
     pub fn copy_sheet_tsv(&self, sheet_id: String, include_formulas: bool) {
-        if self.extract_sheet_tsv(&sheet_id, include_formulas).is_some() {
+        if self
+            .extract_sheet_tsv(&sheet_id, include_formulas)
+            .is_some()
+        {
             self.show_interop_drawer.set(true);
             self.show_toast(
                 format!("Đã trích xuất TSV cho bảng `{sheet_id}` (sẵn sàng dán sang Excel)."),
@@ -1678,9 +2115,9 @@ impl UiState {
                     let (bitmap, render_err) = if error.is_some() || svg.is_empty() {
                         (None, error)
                     } else {
-                        match rasterize_svg_to_bgra(&svg, 1.5) {
-                            Ok((w, h, bgra)) => (Bitmap::from_bgra(w, h, bgra), None),
-                            Err(e) => (None, Some(e.to_string())),
+                        match document_engine::cached_svg_bitmap(&svg, 2.0) {
+                            Ok(bmp) => (Some(bmp), None),
+                            Err(e) => (None, Some(e)),
                         }
                     };
                     UiDocBlock::Visual {
@@ -1719,6 +2156,17 @@ impl UiState {
                     title,
                     layout,
                 },
+                RenderedBlock::References {
+                    block_index,
+                    raw_source,
+                    title,
+                    items,
+                } => UiDocBlock::References {
+                    block_index,
+                    raw_source,
+                    title,
+                    items,
+                },
                 RenderedBlock::ThematicBreak {
                     block_index,
                     raw_source,
@@ -1733,10 +2181,8 @@ impl UiState {
             .slides
             .into_iter()
             .map(|s| {
-                // Render 16:9 slides at 1.6x (1536x864) so fullscreen cinema stage stays sharp
-                let bmp = rasterize_svg_to_bgra(&s.svg, 1.6)
-                    .ok()
-                    .and_then(|(w, h, bgra)| Bitmap::from_bgra(w, h, bgra));
+                // Render 16:9 slides at 1.6x (1536x864) via bounded SVG cache
+                let bmp = document_engine::cached_svg_bitmap(&s.svg, 1.6).ok();
                 UiSlideItem {
                     index: s.index,
                     id: s.id,
@@ -1779,6 +2225,9 @@ impl UiState {
         self.doc_blocks.set(ModelRc::new(VecModel::from(blocks)));
         self.doc_outline
             .set(ModelRc::new(VecModel::from(snapshot.outline)));
+        self.doc_frontmatter_bib.set(ModelRc::new(VecModel::from(
+            snapshot.frontmatter_bibliography,
+        )));
         self.doc_slides.set(ModelRc::new(VecModel::from(slides)));
         self.doc_diagnostics
             .set(ModelRc::new(VecModel::from(diags)));
@@ -1824,20 +2273,33 @@ fn find_next_case_insensitive(haystack: &str, needle: &str) -> Option<(usize, us
     None
 }
 
-fn count_case_insensitive(haystack: &str, needle: &str) -> usize {
+fn collect_matches_case_insensitive(
+    haystack: &str,
+    needle: &str,
+    block_spans: &[(usize, usize)],
+) -> Vec<SearchMatch> {
     let mut offset = 0usize;
-    let mut count = 0usize;
+    let mut hits = Vec::new();
     while offset < haystack.len() {
         let Some((s, e)) = find_next_case_insensitive(&haystack[offset..], needle) else {
             break;
         };
-        count += 1;
+        let abs_start = offset + s;
+        let abs_end = offset + e;
+        let block_idx = block_spans
+            .iter()
+            .position(|&(bs, be)| abs_start >= bs && abs_start <= be);
+        hits.push((abs_start, abs_end, block_idx));
         offset += e.max(s + 1);
     }
-    count
+    hits
 }
 
-fn replace_all_case_insensitive(haystack: &str, needle: &str, replacement: &str) -> (String, usize) {
+fn replace_all_case_insensitive(
+    haystack: &str,
+    needle: &str,
+    replacement: &str,
+) -> (String, usize) {
     let mut out = String::with_capacity(haystack.len());
     let mut offset = 0usize;
     let mut count = 0usize;

@@ -26,6 +26,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let sys = system_palette();
             ui_state.system_palette.set(sys);
             ui_state.load_recent();
+            ui_state.load_preferences();
 
             let ui_theme = ui_state.clone();
             let theme_sub = ui_state.appearance.subscribe(move || {
@@ -39,6 +40,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 lipos_winit::system_fonts(),
             );
             app.set_font_size(14.5);
+            ui_state.attach_close_handle(app.close_handle());
 
             let design_sig = ui_state.appearance.map(|preset| preset.design());
             let palette_sig = ui_state.appearance.map(move |preset| preset.palette(sys));
