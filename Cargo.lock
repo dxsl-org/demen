@@ -2290,7 +2290,9 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "lipos"
-version = "0.5.0"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "08534a181b3f57c5e415a3219bad2b2c86d977d52adeb479c7d1bcdcd8e28a2d"
 dependencies = [
  "ab_glyph_rasterizer",
  "image-webp",
@@ -2307,22 +2309,30 @@ dependencies = [
 
 [[package]]
 name = "lipos-compiler"
-version = "0.5.0"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cffffe840258281c454836a06c264a98fa43ef6ab2ce84c2c53073ff9dbb663d"
 
 [[package]]
 name = "lipos-designs"
-version = "0.5.0"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bb19f97670b6a32020a75bca5033d893f0886f8a4a0e6d36101b17de40b4e5d3"
 dependencies = [
  "lipos",
 ]
 
 [[package]]
 name = "lipos-fonts"
-version = "0.5.0"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5ccbb44a8760a98d9b9be1bc9124fbc8cd304abab0d3d3fc84b1c803565c1a9f"
 
 [[package]]
 name = "lipos-macros"
-version = "0.5.0"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "20eaca18d451b2b3d61d11f6ef690fcee60f9f4e77e7fce46318b8e67db7e60a"
 dependencies = [
  "lipos-compiler",
  "syn 2.0.119",
@@ -2330,11 +2340,15 @@ dependencies = [
 
 [[package]]
 name = "lipos-raster"
-version = "0.5.0"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "88198055f334451820221f809ea72691b27763b14fa1f3c00386f4557042ae81"
 
 [[package]]
 name = "lipos-text"
-version = "0.5.0"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "43a5635bd0c552242c7693fa31e6372ff0fc323698500693a78c4881e5e7cc81"
 dependencies = [
  "ab_glyph",
  "ab_glyph_rasterizer",
@@ -2352,7 +2366,9 @@ dependencies = [
 
 [[package]]
 name = "lipos-winit"
-version = "0.5.0"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cbc0856dd37a040840e27ce2aedea76dd73c7f340e690ca1fd84d0e6ef9cd6e9"
 dependencies = [
  "accesskit",
  "accesskit_winit",
