@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use crate::DocError;
 use crate::ast::{
     Block, ChartBlock, DemenDocument, DiagramBlock, Frontmatter, Inline, MathSyntax, ParamValue,
-    PlotBlock, RefKind, SheetBlock, SheetCell, SlideBlock, Span,
+    PlotBlock, RefKind, ReferencesBlock, SheetBlock, SheetCell, SlideBlock, Span,
 };
 use crate::format::FormatSpec;
 
@@ -65,6 +65,7 @@ struct IdGen {
     plot: usize,
     diagram: usize,
     slide: usize,
+    refs: usize,
 }
 
 impl IdGen {
@@ -91,6 +92,11 @@ impl IdGen {
     fn next_slide(&mut self) -> String {
         self.slide += 1;
         format!("slide-{}", self.slide)
+    }
+
+    fn next_refs(&mut self) -> String {
+        self.refs += 1;
+        format!("refs-{}", self.refs)
     }
 }
 
@@ -129,6 +135,7 @@ fn parse_frontmatter(source: &str, lines: &[Line<'_>], idx: &mut usize) -> Front
     };
 
     let mut in_params = false;
+    let mut in_references = false;
     for line in &lines[1..end_line] {
         let raw = line.text;
         let trimmed = raw.trim();
@@ -145,7 +152,18 @@ fn parse_frontmatter(source: &str, lines: &[Line<'_>], idx: &mut usize) -> Front
             }
             continue;
         }
+        if is_indented && in_references {
+            if let Some((k, v)) = trimmed.split_once(':') {
+                let key = k.trim().trim_start_matches('@').to_owned();
+                let val = unquote(v.trim()).to_owned();
+                if !key.is_empty() && !val.is_empty() {
+                    fm.references.insert(key, val);
+                }
+            }
+            continue;
+        }
         in_params = false;
+        in_references = false;
         let Some((k, v)) = trimmed.split_once(':') else {
             continue;
         };
@@ -163,6 +181,9 @@ fn parse_frontmatter(source: &str, lines: &[Line<'_>], idx: &mut usize) -> Front
             "storage" => fm.storage = Some(val.to_owned()),
             "params" if v.trim().is_empty() => {
                 in_params = true;
+            }
+            "references" | "bibliography" if v.trim().is_empty() => {
+                in_references = true;
             }
             other => {
                 fm.extra.insert(other.to_owned(), val.to_owned());
@@ -453,6 +474,9 @@ fn parse_fenced_block(
         "chart" => Block::Chart(parse_chart_block(&body, attrs, span, ids)),
         "plot" => Block::Plot(parse_plot_block(&body, attrs, span, ids)),
         "diagram" => Block::Diagram(parse_diagram_block(&body, attrs, span, ids)),
+        "references" | "bibliography" | "bib" => {
+            Block::References(parse_references_block(&body, attrs, span, ids))
+        }
         "math" | "math:latex" => Block::MathDisplay {
             syntax: MathSyntax::Latex,
             body: body.trim().to_owned(),
@@ -548,7 +572,10 @@ fn is_separator_row(trimmed: &str) -> bool {
         if cell.is_empty() {
             continue;
         }
-        if !cell.chars().all(|c| c == '-' || c == ':' || c.is_whitespace()) || !cell.contains('-')
+        if !cell
+            .chars()
+            .all(|c| c == '-' || c == ':' || c.is_whitespace())
+            || !cell.contains('-')
         {
             return false;
         }
@@ -682,7 +709,9 @@ fn parse_plot_block(body: &str, attrs: Attrs, span: Span, ids: &mut IdGen) -> Pl
     let mut expressions = Vec::new();
     let mut rest = BTreeMap::new();
     for (k, v) in kv {
-        if k == "y" || k == "expr" || (k.starts_with('y') && k[1..].chars().all(|c| c.is_ascii_digit()))
+        if k == "y"
+            || k == "expr"
+            || (k.starts_with('y') && k[1..].chars().all(|c| c.is_ascii_digit()))
         {
             expressions.push(v);
         } else {
@@ -725,6 +754,53 @@ fn parse_diagram_block(body: &str, attrs: Attrs, span: Span, ids: &mut IdGen) ->
         title,
         diagram_type,
         body: body.trim().to_owned(),
+        span,
+    }
+}
+
+fn parse_references_block(
+    body: &str,
+    attrs: Attrs,
+    span: Span,
+    ids: &mut IdGen,
+) -> ReferencesBlock {
+    let id = attrs.id.unwrap_or_else(|| ids.next_refs());
+    let title = attrs.kv.get("title").cloned();
+    let mut entries = Vec::new();
+    for raw_line in body.lines() {
+        let mut t = raw_line.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        if let Some(rest) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")) {
+            t = rest.trim();
+        }
+        if let Some(after_bracket) = t.strip_prefix('[')
+            && let Some(close) = after_bracket.find(']')
+        {
+            let key = after_bracket[..close].trim().trim_start_matches('@');
+            let val = after_bracket[close + 1..]
+                .trim()
+                .trim_start_matches(':')
+                .trim();
+            let val = unquote(val);
+            if !key.is_empty() && !val.is_empty() {
+                entries.push((key.to_owned(), val.to_owned()));
+                continue;
+            }
+        }
+        if let Some((k, v)) = t.split_once(':') {
+            let key = k.trim().trim_start_matches('@');
+            let val = unquote(v.trim());
+            if !key.is_empty() && !val.is_empty() {
+                entries.push((key.to_owned(), val.to_owned()));
+            }
+        }
+    }
+    ReferencesBlock {
+        id,
+        title,
+        entries,
         span,
     }
 }
@@ -787,14 +863,14 @@ fn parse_display_math(source: &str, lines: &[Line<'_>], idx: &mut usize) -> Bloc
     }
 }
 
-fn parse_slide_block(
-    source: &str,
-    lines: &[Line<'_>],
-    idx: &mut usize,
-    ids: &mut IdGen,
-) -> Block {
+fn parse_slide_block(source: &str, lines: &[Line<'_>], idx: &mut usize, ids: &mut IdGen) -> Block {
     let open = lines[*idx];
-    let after = open.text.trim().strip_prefix(":::slide").unwrap_or("").trim();
+    let after = open
+        .text
+        .trim()
+        .strip_prefix(":::slide")
+        .unwrap_or("")
+        .trim();
     let attrs = split_trailing_attrs(after).1.unwrap_or_default();
     let id = attrs.id.unwrap_or_else(|| ids.next_slide());
     let layout = attrs
@@ -877,6 +953,7 @@ fn block_span(block: &Block) -> Span {
         Block::Plot(b) => b.span,
         Block::Diagram(b) => b.span,
         Block::Slide(b) => b.span,
+        Block::References(b) => b.span,
     }
 }
 
@@ -893,7 +970,8 @@ fn parse_heading_line(line: Line<'_>) -> Option<Block> {
     let content = after_hashes.trim_start();
     let (clean_text, attrs_opt) = split_trailing_attrs(content);
     let clean_text = clean_text.trim_end();
-    let lead_delta = line.text.len() - trimmed_start.len() + hashes + (after_hashes.len() - content.len());
+    let lead_delta =
+        line.text.len() - trimmed_start.len() + hashes + (after_hashes.len() - content.len());
     let text_base_offset = line.start + lead_delta;
     let inlines = parse_inlines(clean_text, text_base_offset);
 
@@ -1210,7 +1288,9 @@ fn find_closing_inline_math(text: &str, open: usize) -> Option<usize> {
         if b == b'$' {
             let prev_char = text[..i].chars().next_back()?;
             let after = bytes.get(i + 1).copied();
-            if !prev_char.is_whitespace() && after != Some(b'$') && !after.is_some_and(|c| c.is_ascii_digit())
+            if !prev_char.is_whitespace()
+                && after != Some(b'$')
+                && !after.is_some_and(|c| c.is_ascii_digit())
             {
                 return Some(i);
             }

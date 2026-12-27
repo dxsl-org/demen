@@ -4,13 +4,14 @@ use std::fmt::Write;
 
 use crate::ast::{Block, DemenDocument, MathSyntax};
 use crate::calc::EvaluatedDocument;
+use crate::interop::prose::{
+    ProseChunk, RichSpan, format_inline_math_unicode, parse_paragraph_chunks,
+};
 use crate::render::{
     RenderTheme, chart::render_chart, diagram::render_diagram, math::render_math,
     plot::render_plot, xml_esc,
 };
-use crate::slides::{
-    extract_markdown_images, project_slides, render_slide_svg_with_assets, resolve_inline_text,
-};
+use crate::slides::{project_slides, render_slide_svg_with_assets, resolve_inline_text};
 use crate::storage::{encode_base64, lookup_asset, mime_for_asset_path};
 
 /// Exports a `.demen` document into a standalone single-file HTML5 document with a theme toggle.
@@ -30,16 +31,17 @@ pub fn export_html_document_with_assets(
     theme: &RenderTheme,
     assets: &BTreeMap<String, Vec<u8>>,
 ) -> String {
-    let title = doc.frontmatter.title.as_deref().unwrap_or("Tài liệu .demen");
+    let title = doc
+        .frontmatter
+        .title
+        .as_deref()
+        .unwrap_or("Tài liệu .demen");
     let mut body = String::with_capacity(8192);
 
     for block in &doc.blocks {
         match block {
             Block::Heading {
-                level,
-                inlines,
-                id,
-                ..
+                level, inlines, id, ..
             } => {
                 let text = resolve_inline_text(inlines, eval);
                 let tag = (*level).clamp(1, 6);
@@ -50,27 +52,74 @@ pub fn export_html_document_with_assets(
                 let _ = writeln!(body, "<h{tag}{id_attr}>{}</h{tag}>", xml_esc(&text));
             }
             Block::Paragraph { inlines, .. } => {
-                let text = resolve_inline_text(inlines, eval);
-                let (imgs, stripped) = extract_markdown_images(&text);
-                if !stripped.trim().is_empty() {
-                    let _ = writeln!(body, "<p>{}</p>", xml_esc(stripped.trim()));
-                }
-                for (alt, target) in imgs {
-                    if let Some((key, data)) = lookup_asset(assets, &target) {
-                        let mime = mime_for_asset_path(key);
-                        let b64 = encode_base64(data);
-                        let cap = if alt.is_empty() {
-                            String::new()
-                        } else {
-                            format!("<figcaption>{}</figcaption>", xml_esc(&alt))
-                        };
-                        let _ = writeln!(
-                            body,
-                            "<figure class=\"visual\"><img src=\"data:{mime};base64,{b64}\" alt=\"{}\" style=\"max-width:100%;height:auto;border-radius:6px;\"/>{cap}</figure>",
-                            xml_esc(&alt)
-                        );
-                    } else {
-                        let _ = writeln!(body, "<p>[Ảnh: {} ({})]</p>", xml_esc(&alt), xml_esc(&target));
+                for chunk in parse_paragraph_chunks(inlines, eval) {
+                    match chunk {
+                        ProseChunk::Paragraph(spans) => {
+                            let html = render_html_spans(&spans, theme);
+                            if !html.trim().is_empty() {
+                                let _ = writeln!(body, "<p>{html}</p>");
+                            }
+                        }
+                        ProseChunk::BulletList(items) => {
+                            body.push_str("<ul>");
+                            for item in items {
+                                let _ =
+                                    write!(body, "<li>{}</li>", render_html_spans(&item, theme));
+                            }
+                            body.push_str("</ul>\n");
+                        }
+                        ProseChunk::OrderedList(items) => {
+                            body.push_str("<ol>");
+                            for item in items {
+                                let _ =
+                                    write!(body, "<li>{}</li>", render_html_spans(&item, theme));
+                            }
+                            body.push_str("</ol>\n");
+                        }
+                        ProseChunk::Blockquote(lines) => {
+                            body.push_str("<blockquote>");
+                            for line in lines {
+                                let _ = write!(body, "<p>{}</p>", render_html_spans(&line, theme));
+                            }
+                            body.push_str("</blockquote>\n");
+                        }
+                        ProseChunk::Image { alt, target } => {
+                            if let Some((key, data)) = lookup_asset(assets, &target) {
+                                let mime = mime_for_asset_path(key);
+                                let b64 = encode_base64(data);
+                                let cap = if alt.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!("<figcaption>{}</figcaption>", xml_esc(&alt))
+                                };
+                                let _ = writeln!(
+                                    body,
+                                    "<figure class=\"visual\"><img src=\"data:{mime};base64,{b64}\" alt=\"{}\" style=\"max-width:100%;height:auto;border-radius:6px;\"/>{cap}</figure>",
+                                    xml_esc(&alt)
+                                );
+                            } else if target.starts_with("https://")
+                                || target.starts_with("http://")
+                            {
+                                let cap = if alt.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!("<figcaption>{}</figcaption>", xml_esc(&alt))
+                                };
+                                let _ = writeln!(
+                                    body,
+                                    "<figure class=\"visual\"><img src=\"{}\" alt=\"{}\" style=\"max-width:100%;height:auto;border-radius:6px;\"/>{cap}</figure>",
+                                    xml_esc(&target),
+                                    xml_esc(&alt)
+                                );
+                            } else {
+                                let _ = writeln!(
+                                    body,
+                                    "<p>[Ảnh: {} ({})]</p>",
+                                    xml_esc(&alt),
+                                    xml_esc(&target)
+                                );
+                            }
+                        }
                     }
                 }
             }
@@ -114,7 +163,9 @@ pub fn export_html_document_with_assets(
                     let _ = writeln!(body, "<figure class=\"visual\">{}</figure>", vis.svg);
                 }
             }
-            Block::MathDisplay { syntax, body: m, .. } => {
+            Block::MathDisplay {
+                syntax, body: m, ..
+            } => {
                 if let Ok(vis) = render_math(m, *syntax, true, theme) {
                     let _ = writeln!(body, "<div class=\"math\">{}</div>", vis.svg);
                 } else {
@@ -137,11 +188,58 @@ pub fn export_html_document_with_assets(
                     xml_esc(stitle)
                 );
             }
+            Block::References(r) => {
+                let heading = r.title.as_deref().unwrap_or("Tài liệu tham khảo");
+                let _ = writeln!(
+                    body,
+                    "<section class=\"references\" id=\"{}\"><h2>{}</h2><ol class=\"bib-list\">",
+                    xml_esc(&r.id),
+                    xml_esc(heading)
+                );
+                if !eval.citations.is_empty() {
+                    for c in &eval.citations {
+                        let _ = writeln!(
+                            body,
+                            "<li id=\"ref-{}\">[{}] {}</li>",
+                            xml_esc(&c.key),
+                            c.number,
+                            xml_esc(&c.text)
+                        );
+                    }
+                } else {
+                    for (idx, (k, text)) in r.entries.iter().enumerate() {
+                        let _ = writeln!(
+                            body,
+                            "<li id=\"ref-{}\">[{}] {}</li>",
+                            xml_esc(k),
+                            idx + 1,
+                            xml_esc(text)
+                        );
+                    }
+                }
+                body.push_str("</ol></section>\n");
+            }
             Block::CodeBlock { body: code, .. } => {
                 let _ = writeln!(body, "<pre><code>{}</code></pre>", xml_esc(code));
             }
             Block::ThematicBreak { .. } => body.push_str("<hr/>"),
         }
+    }
+
+    if !eval.citations.is_empty() && !doc.blocks.iter().any(|b| matches!(b, Block::References(_))) {
+        body.push_str(
+            "<section class=\"references\"><h2>Tài liệu tham khảo</h2><ol class=\"bib-list\">\n",
+        );
+        for c in &eval.citations {
+            let _ = writeln!(
+                body,
+                "<li id=\"ref-{}\">[{}] {}</li>",
+                xml_esc(&c.key),
+                c.number,
+                xml_esc(&c.text)
+            );
+        }
+        body.push_str("</ol></section>\n");
     }
 
     format!(
@@ -164,6 +262,9 @@ th {{ background: var(--accent); color: #fff; }}
 figure.visual, .math {{ background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 12px; margin: 16px 0; text-align: center; overflow-x: auto; }}
 svg {{ max-width: 100%; height: auto; }}
 pre {{ background: var(--card); border: 1px solid var(--border); padding: 12px; border-radius: 6px; overflow-x: auto; }}
+code {{ font-family: Consolas, Menlo, monospace; font-size: 0.92em; background: var(--card); padding: 1px 4px; border-radius: 4px; }}
+blockquote {{ margin: 12px 0; padding: 6px 14px; border-left: 3px solid var(--accent); background: var(--card); color: var(--fg); }}
+.math-inline svg {{ display: inline-block; vertical-align: middle; height: 1.15em; width: auto; }}
 .slide-ref {{ border-left: 3px solid var(--accent); padding: 6px 12px; background: var(--card); margin: 10px 0; }}
 </style>
 </head>
@@ -200,7 +301,11 @@ pub fn export_html_slides_with_assets(
     theme: &RenderTheme,
     assets: &BTreeMap<String, Vec<u8>>,
 ) -> String {
-    let title = doc.frontmatter.title.as_deref().unwrap_or("Trình chiếu .demen");
+    let title = doc
+        .frontmatter
+        .title
+        .as_deref()
+        .unwrap_or("Trình chiếu .demen");
     let slides = project_slides(doc, eval);
     let total = slides.len().max(1);
 
@@ -211,7 +316,12 @@ pub fn export_html_slides_with_assets(
         let notes = slide
             .notes
             .as_deref()
-            .map(|n| format!("<aside class=\"notes\"><strong>Ghi chú:</strong> {}</aside>", xml_esc(n)))
+            .map(|n| {
+                format!(
+                    "<aside class=\"notes\"><strong>Ghi chú:</strong> {}</aside>",
+                    xml_esc(n)
+                )
+            })
             .unwrap_or_default();
         let _ = writeln!(
             sections,
@@ -269,4 +379,45 @@ window.addEventListener('keydown', e => {{ if (e.key === 'ArrowRight' || e.key =
         total = total,
         sections = sections
     )
+}
+
+fn render_html_spans(spans: &[RichSpan], theme: &RenderTheme) -> String {
+    let mut out = String::new();
+    for span in spans {
+        match span {
+            RichSpan::Plain(t) => out.push_str(&xml_esc(t)),
+            RichSpan::Bold(t) => {
+                let _ = write!(out, "<strong>{}</strong>", xml_esc(t));
+            }
+            RichSpan::Italic(t) => {
+                let _ = write!(out, "<em>{}</em>", xml_esc(t));
+            }
+            RichSpan::BoldItalic(t) => {
+                let _ = write!(out, "<strong><em>{}</em></strong>", xml_esc(t));
+            }
+            RichSpan::Code(t) => {
+                let _ = write!(out, "<code>{}</code>", xml_esc(t));
+            }
+            RichSpan::Link { label, url } => {
+                let _ = write!(
+                    out,
+                    "<a href=\"{}\" rel=\"noopener noreferrer\">{}</a>",
+                    xml_esc(url),
+                    xml_esc(label)
+                );
+            }
+            RichSpan::MathInline(latex) => {
+                if let Ok(vis) = render_math(latex, MathSyntax::Latex, false, theme) {
+                    let _ = write!(out, "<span class=\"math-inline\">{}</span>", vis.svg);
+                } else {
+                    let _ = write!(
+                        out,
+                        "<code>{}</code>",
+                        xml_esc(&format_inline_math_unicode(latex))
+                    );
+                }
+            }
+        }
+    }
+    out
 }

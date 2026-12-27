@@ -27,6 +27,7 @@ pub struct Frontmatter {
     pub locale: Option<String>,
     pub storage: Option<String>,
     pub params: BTreeMap<String, ParamValue>,
+    pub references: BTreeMap<String, String>,
     pub extra: BTreeMap<String, String>,
     pub span: Option<Span>,
 }
@@ -40,6 +41,7 @@ impl Default for Frontmatter {
             locale: None,
             storage: None,
             params: BTreeMap::new(),
+            references: BTreeMap::new(),
             extra: BTreeMap::new(),
             span: None,
         }
@@ -174,6 +176,15 @@ pub struct SlideBlock {
     pub span: Span,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReferencesBlock {
+    pub id: String,
+    pub title: Option<String>,
+    /// Ordered `(key, formatted_citation_text)` pairs declared in this bibliography block.
+    pub entries: Vec<(String, String)>,
+    pub span: Span,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Block {
     Heading {
@@ -200,6 +211,7 @@ pub enum Block {
         span: Span,
     },
     Slide(SlideBlock),
+    References(ReferencesBlock),
     CodeBlock {
         lang: String,
         info: String,
@@ -225,6 +237,7 @@ impl Block {
             Block::Plot(p) => p.span,
             Block::Diagram(d) => d.span,
             Block::Slide(s) => s.span,
+            Block::References(r) => r.span,
         }
     }
 }

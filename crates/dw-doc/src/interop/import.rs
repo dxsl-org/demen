@@ -12,10 +12,12 @@ use quick_xml::events::Event;
 use crate::DocError;
 use crate::calc::parse_cell_coord;
 use crate::interop::clipboard::format_rows_as_sheet;
-use crate::storage::{MAX_ENTRY_BYTES, open_file, validate_entry_path};
+use crate::storage::{
+    DemenContainer, MAX_ENTRY_BYTES, StorageMode, add_asset, open_file, validate_entry_path,
+};
 
-/// Imports a file on disk into `.demen` Markdown source based on its extension.
-pub fn import_file_to_demen(path: &Path) -> Result<String, DocError> {
+/// Imports a file on disk into a [`DemenContainer`] (preserving embedded `.docx`/`.pptx` images).
+pub fn import_file_to_container(path: &Path) -> Result<DemenContainer, DocError> {
     let ext = path
         .extension()
         .and_then(|s| s.to_str())
@@ -28,43 +30,55 @@ pub fn import_file_to_demen(path: &Path) -> Result<String, DocError> {
         .to_owned();
 
     match ext.as_str() {
-        "demen" => Ok(open_file(path)?.source),
-        "md" | "txt" => fs::read_to_string(path).map_err(|source| DocError::Io {
-            path: path.to_path_buf(),
-            source,
-        }),
+        "demen" => open_file(path),
+        "md" | "txt" => {
+            let source = fs::read_to_string(path).map_err(|source| DocError::Io {
+                path: path.to_path_buf(),
+                source,
+            })?;
+            Ok(DemenContainer::from_source(source))
+        }
         "csv" | "tsv" => {
             let text = fs::read_to_string(path).map_err(|source| DocError::Io {
                 path: path.to_path_buf(),
                 source,
             })?;
-            Ok(import_csv_to_demen(&text, &title))
+            Ok(DemenContainer::from_source(import_csv_to_demen(
+                &text, &title,
+            )))
         }
         "xlsx" => {
             let bytes = fs::read(path).map_err(|source| DocError::Io {
                 path: path.to_path_buf(),
                 source,
             })?;
-            import_xlsx_bytes_to_demen(&bytes, &title)
+            Ok(DemenContainer::from_source(import_xlsx_bytes_to_demen(
+                &bytes, &title,
+            )?))
         }
         "docx" => {
             let bytes = fs::read(path).map_err(|source| DocError::Io {
                 path: path.to_path_buf(),
                 source,
             })?;
-            import_docx_bytes_to_demen(&bytes, &title)
+            import_docx_bytes_to_container(&bytes, &title)
         }
         "pptx" => {
             let bytes = fs::read(path).map_err(|source| DocError::Io {
                 path: path.to_path_buf(),
                 source,
             })?;
-            import_pptx_bytes_to_demen(&bytes, &title)
+            import_pptx_bytes_to_container(&bytes, &title)
         }
         other => Err(DocError::InvalidContainer(format!(
             "unsupported import extension `.{other}`"
         ))),
     }
+}
+
+/// Imports a file on disk into `.demen` Markdown source based on its extension.
+pub fn import_file_to_demen(path: &Path) -> Result<String, DocError> {
+    Ok(import_file_to_container(path)?.source)
 }
 
 /// Parses RFC-4180 CSV or TSV into a `.demen` document containing a live `sheet` block.
@@ -83,10 +97,7 @@ pub fn import_csv_to_demen(csv: &str, title: &str) -> String {
 }
 
 fn detect_delimiter(input: &str) -> char {
-    let first_line = input
-        .lines()
-        .find(|l| !l.trim().is_empty())
-        .unwrap_or("");
+    let first_line = input.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
     let tabs = count_unquoted(first_line, '\t');
     let semis = count_unquoted(first_line, ';');
     let commas = count_unquoted(first_line, ',');
@@ -287,7 +298,9 @@ fn parse_shared_strings(xml: &str) -> Result<Vec<String>, DocError> {
                 }
             }
             Ok(Event::Text(t)) if in_si && in_t => {
-                let s = t.decode().map_err(|e| DocError::InvalidContainer(e.to_string()))?;
+                let s = t
+                    .decode()
+                    .map_err(|e| DocError::InvalidContainer(e.to_string()))?;
                 cur.push_str(&unescape_xml(&s));
             }
             Ok(Event::End(e)) => match e.local_name().as_ref() {
@@ -412,7 +425,10 @@ fn parse_worksheet_rows(xml: &str, shared: &[String]) -> Result<Vec<Vec<String>>
                     let mut ctype = String::new();
                     for attr in e.attributes().flatten() {
                         let k = attr.key.local_name();
-                        let v = attr.unescape_value().map(|c| c.into_owned()).unwrap_or_default();
+                        let v = attr
+                            .unescape_value()
+                            .map(|c| c.into_owned())
+                            .unwrap_or_default();
                         match k.as_ref() {
                             b"r" => coord = parse_cell_coord(&v),
                             b"t" => ctype = v,
@@ -433,7 +449,9 @@ fn parse_worksheet_rows(xml: &str, shared: &[String]) -> Result<Vec<Vec<String>>
             },
             Ok(Event::Text(t)) => {
                 if let Some(tag) = active_tag {
-                    let s = t.decode().map_err(|e| DocError::InvalidContainer(e.to_string()))?;
+                    let s = t
+                        .decode()
+                        .map_err(|e| DocError::InvalidContainer(e.to_string()))?;
                     let txt = unescape_xml(&s);
                     match tag {
                         "f" => cur_formula.push_str(&txt),
@@ -506,17 +524,31 @@ fn parse_worksheet_rows(xml: &str, shared: &[String]) -> Result<Vec<Vec<String>>
     Ok(rows)
 }
 
-/// Imports a `.docx` file (headings, prose runs, and tables) into `.demen` Markdown source.
+/// Imports a `.docx` file (headings, prose runs, tables, and embedded images) into `.demen` Markdown source.
 pub fn import_docx_bytes_to_demen(bytes: &[u8], title: &str) -> Result<String, DocError> {
+    Ok(import_docx_bytes_to_container(bytes, title)?.source)
+}
+
+/// Imports a `.docx` file into a [`DemenContainer`], extracting `word/media/*` images into `assets/`.
+pub fn import_docx_bytes_to_container(
+    bytes: &[u8],
+    title: &str,
+) -> Result<DemenContainer, DocError> {
     let entries = read_zip_entries(bytes)?;
     let doc_bytes = entries
         .get("word/document.xml")
         .ok_or_else(|| DocError::InvalidContainer("missing word/document.xml in .docx".into()))?;
+    let doc_rels = entries
+        .get("word/_rels/document.xml.rels")
+        .and_then(|rb| parse_rels(&String::from_utf8_lossy(rb)).ok())
+        .unwrap_or_default();
     let xml = String::from_utf8_lossy(doc_bytes);
 
     let mut reader = Reader::from_str(&xml);
     let mut buf = Vec::new();
     let mut body_parts: Vec<String> = Vec::new();
+    let mut assets: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut rid_to_asset: HashMap<String, String> = HashMap::new();
     let mut table_count = 0usize;
 
     let mut in_tbl = false;
@@ -528,66 +560,105 @@ pub fn import_docx_bytes_to_demen(bytes: &[u8], title: &str) -> Result<String, D
     let mut in_p = false;
     let mut p_style = String::new();
     let mut p_text = String::new();
+    let mut p_images: Vec<String> = Vec::new();
     let mut in_run = false;
     let mut run_bold = false;
     let mut run_italic = false;
     let mut run_text = String::new();
     let mut in_t = false;
 
+    let mut maybe_capture_image = |e: &quick_xml::events::BytesStart<'_>,
+                                   p_images: &mut Vec<String>| {
+        let local = e.local_name();
+        let target_attr: &[u8] = match local.as_ref() {
+            b"blip" => b"embed",
+            b"imagedata" => b"id",
+            _ => return,
+        };
+        for attr in e.attributes().flatten() {
+            if attr.key.local_name().as_ref() == target_attr
+                && let Ok(rid) = attr.unescape_value()
+            {
+                let rid = rid.into_owned();
+                if let Some(existing) = rid_to_asset.get(&rid) {
+                    p_images.push(existing.clone());
+                } else if let Some(rel_target) = doc_rels.get(&rid) {
+                    let media_path = normalize_ooxml_target("word", rel_target);
+                    if is_supported_image_path(&media_path)
+                        && let Some(img_bytes) = entries.get(&media_path)
+                    {
+                        let rel_asset = add_asset(&mut assets, &media_path, img_bytes.clone());
+                        rid_to_asset.insert(rid, rel_asset.clone());
+                        p_images.push(rel_asset);
+                    }
+                }
+            }
+        }
+    };
+
     loop {
         match reader.read_event_into(&mut buf) {
-            Ok(Event::Start(e)) => match e.local_name().as_ref() {
-                b"tbl" if !in_tbl => {
-                    in_tbl = true;
-                    cur_table.clear();
-                }
-                b"tr" if in_tbl => cur_tr.clear(),
-                b"tc" if in_tbl => {
-                    in_tc = true;
-                    cell_text.clear();
-                }
-                b"p" => {
-                    in_p = true;
-                    p_style.clear();
-                    p_text.clear();
-                }
-                b"pStyle" if in_p => {
-                    for attr in e.attributes().flatten() {
-                        if attr.key.local_name().as_ref() == b"val"
-                            && let Ok(v) = attr.unescape_value()
-                        {
-                            p_style = v.into_owned();
+            Ok(Event::Start(e)) => {
+                maybe_capture_image(&e, &mut p_images);
+                match e.local_name().as_ref() {
+                    b"tbl" if !in_tbl => {
+                        in_tbl = true;
+                        cur_table.clear();
+                    }
+                    b"tr" if in_tbl => cur_tr.clear(),
+                    b"tc" if in_tbl => {
+                        in_tc = true;
+                        cell_text.clear();
+                    }
+                    b"p" => {
+                        in_p = true;
+                        p_style.clear();
+                        p_text.clear();
+                        p_images.clear();
+                    }
+                    b"pStyle" if in_p => {
+                        for attr in e.attributes().flatten() {
+                            if attr.key.local_name().as_ref() == b"val"
+                                && let Ok(v) = attr.unescape_value()
+                            {
+                                p_style = v.into_owned();
+                            }
                         }
                     }
+                    b"r" if in_p => {
+                        in_run = true;
+                        run_bold = false;
+                        run_italic = false;
+                        run_text.clear();
+                    }
+                    b"b" if in_run => run_bold = true,
+                    b"i" if in_run => run_italic = true,
+                    b"t" if in_run => in_t = true,
+                    _ => {}
                 }
-                b"r" if in_p => {
-                    in_run = true;
-                    run_bold = false;
-                    run_italic = false;
-                    run_text.clear();
-                }
-                b"b" if in_run => run_bold = true,
-                b"i" if in_run => run_italic = true,
-                b"t" if in_run => in_t = true,
-                _ => {}
-            },
-            Ok(Event::Empty(e)) => match e.local_name().as_ref() {
-                b"pStyle" if in_p => {
-                    for attr in e.attributes().flatten() {
-                        if attr.key.local_name().as_ref() == b"val"
-                            && let Ok(v) = attr.unescape_value()
-                        {
-                            p_style = v.into_owned();
+            }
+            Ok(Event::Empty(e)) => {
+                maybe_capture_image(&e, &mut p_images);
+                match e.local_name().as_ref() {
+                    b"pStyle" if in_p => {
+                        for attr in e.attributes().flatten() {
+                            if attr.key.local_name().as_ref() == b"val"
+                                && let Ok(v) = attr.unescape_value()
+                            {
+                                p_style = v.into_owned();
+                            }
                         }
                     }
+                    b"b" if in_run => run_bold = true,
+                    b"i" if in_run => run_italic = true,
+                    b"br" if in_run => run_text.push(' '),
+                    _ => {}
                 }
-                b"b" if in_run => run_bold = true,
-                b"i" if in_run => run_italic = true,
-                b"br" if in_run => run_text.push(' '),
-                _ => {}
-            },
+            }
             Ok(Event::Text(t)) if in_run && in_t => {
-                let s = t.decode().map_err(|e| DocError::InvalidContainer(e.to_string()))?;
+                let s = t
+                    .decode()
+                    .map_err(|e| DocError::InvalidContainer(e.to_string()))?;
                 run_text.push_str(&unescape_xml(&s));
             }
             Ok(Event::End(e)) => match e.local_name().as_ref() {
@@ -600,9 +671,15 @@ pub fn import_docx_bytes_to_demen(bytes: &[u8], title: &str) -> Result<String, D
                             cell_text.push_str(&chunk);
                         } else if run_bold && run_italic && !chunk.trim().is_empty() {
                             let _ = write!(p_text, "***{}***", chunk.trim());
-                        } else if run_bold && !chunk.trim().is_empty() && heading_from_style(&p_style).is_none() {
+                        } else if run_bold
+                            && !chunk.trim().is_empty()
+                            && heading_from_style(&p_style).is_none()
+                        {
                             let _ = write!(p_text, "**{}**", chunk.trim());
-                        } else if run_italic && !chunk.trim().is_empty() && heading_from_style(&p_style).is_none() {
+                        } else if run_italic
+                            && !chunk.trim().is_empty()
+                            && heading_from_style(&p_style).is_none()
+                        {
                             let _ = write!(p_text, "*{}*", chunk.trim());
                         } else {
                             p_text.push_str(&chunk);
@@ -623,6 +700,9 @@ pub fn import_docx_bytes_to_demen(bytes: &[u8], title: &str) -> Result<String, D
                             } else {
                                 body_parts.push(line.to_owned());
                             }
+                        }
+                        for img in std::mem::take(&mut p_images) {
+                            body_parts.push(format!("![Ảnh minh họa]({img})"));
                         }
                     }
                 }
@@ -655,12 +735,20 @@ pub fn import_docx_bytes_to_demen(bytes: &[u8], title: &str) -> Result<String, D
     }
 
     let escaped_title = title.replace('"', "\\\"");
-    let mut out = format!(
-        "---\ndemen: 1\ntitle: \"{escaped_title}\"\nlocale: vi-VN\nstorage: auto\n---\n\n"
-    );
+    let mut out =
+        format!("---\ndemen: 1\ntitle: \"{escaped_title}\"\nlocale: vi-VN\nstorage: auto\n---\n\n");
     out.push_str(&body_parts.join("\n\n"));
     out.push('\n');
-    Ok(out)
+    let mode = if assets.is_empty() {
+        StorageMode::PlainText
+    } else {
+        StorageMode::CompressedZip
+    };
+    Ok(DemenContainer {
+        source: out,
+        assets,
+        mode,
+    })
 }
 
 fn heading_from_style(style: &str) -> Option<usize> {
@@ -677,8 +765,16 @@ fn heading_from_style(style: &str) -> Option<usize> {
     None
 }
 
-/// Imports a `.pptx` deck (slides, titles, bullets, native tables, speaker notes) into `.demen`.
+/// Imports a `.pptx` deck (slides, titles, bullets, native tables, images, speaker notes) into `.demen`.
 pub fn import_pptx_bytes_to_demen(bytes: &[u8], title: &str) -> Result<String, DocError> {
+    Ok(import_pptx_bytes_to_container(bytes, title)?.source)
+}
+
+/// Imports a `.pptx` deck into a [`DemenContainer`], extracting `ppt/media/*` images into `assets/`.
+pub fn import_pptx_bytes_to_container(
+    bytes: &[u8],
+    title: &str,
+) -> Result<DemenContainer, DocError> {
     let entries = read_zip_entries(bytes)?;
     let mut slide_paths: Vec<(usize, String)> = entries
         .keys()
@@ -688,32 +784,53 @@ pub fn import_pptx_bytes_to_demen(bytes: &[u8], title: &str) -> Result<String, D
     slide_paths.sort_by_key(|(n, _)| *n);
 
     if slide_paths.is_empty() {
-        return Err(DocError::InvalidContainer("no slides found in .pptx".into()));
+        return Err(DocError::InvalidContainer(
+            "no slides found in .pptx".into(),
+        ));
     }
 
     let escaped_title = title.replace('"', "\\\"");
     let mut out = format!(
         "---\ndemen: 1\ntitle: \"{escaped_title}\"\nlocale: vi-VN\nstorage: auto\n---\n\n# {title}\n\n"
     );
+    let mut assets: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut media_to_asset: HashMap<String, String> = HashMap::new();
 
     for (pos, (slide_num, slide_path)) in slide_paths.iter().enumerate() {
         let xml = String::from_utf8_lossy(&entries[slide_path]);
-        let (slide_title, bullets, tables) = parse_pptx_slide_xml(&xml)?;
+        let (slide_title, bullets, tables, embed_rids) = parse_pptx_slide_xml(&xml)?;
         let rel_path = slide_path.replace("ppt/slides/", "ppt/slides/_rels/") + ".rels";
-        let notes_path = entries
+        let slide_rels = entries
             .get(&rel_path)
             .and_then(|rb| parse_rels(&String::from_utf8_lossy(rb)).ok())
-            .and_then(|map| {
-                map.values()
-                    .find(|v| v.contains("notesSlide"))
-                    .map(|t| normalize_ooxml_target("ppt/slides", t))
-            })
+            .unwrap_or_default();
+
+        let notes_path = slide_rels
+            .values()
+            .find(|v| v.contains("notesSlide"))
+            .map(|t| normalize_ooxml_target("ppt/slides", t))
             .unwrap_or_else(|| format!("ppt/notesSlides/notesSlide{slide_num}.xml"));
 
         let notes = entries
             .get(&notes_path)
             .and_then(|nb| parse_pptx_notes_xml(&String::from_utf8_lossy(nb)).ok())
             .filter(|s| !s.is_empty());
+
+        let mut slide_imgs = Vec::new();
+        for rid in embed_rids {
+            if let Some(target) = slide_rels.get(&rid) {
+                let media_path = normalize_ooxml_target("ppt/slides", target);
+                if is_supported_image_path(&media_path) {
+                    if let Some(existing) = media_to_asset.get(&media_path) {
+                        slide_imgs.push(existing.clone());
+                    } else if let Some(img_bytes) = entries.get(&media_path) {
+                        let rel = add_asset(&mut assets, &media_path, img_bytes.clone());
+                        media_to_asset.insert(media_path, rel.clone());
+                        slide_imgs.push(rel);
+                    }
+                }
+            }
+        }
 
         let clean_title = slide_title
             .unwrap_or_else(|| format!("Slide {}", pos + 1))
@@ -726,7 +843,7 @@ pub fn import_pptx_bytes_to_demen(bytes: &[u8], title: &str) -> Result<String, D
         for b in &bullets {
             let _ = writeln!(out, "- {b}");
         }
-        if !bullets.is_empty() && !tables.is_empty() {
+        if !bullets.is_empty() && (!tables.is_empty() || !slide_imgs.is_empty()) {
             out.push('\n');
         }
         for (ti, tbl) in tables.iter().enumerate() {
@@ -736,24 +853,54 @@ pub fn import_pptx_bytes_to_demen(bytes: &[u8], title: &str) -> Result<String, D
             ));
             out.push('\n');
         }
+        for img in slide_imgs {
+            let _ = writeln!(out, "![Ảnh slide]({img})");
+        }
         if let Some(n) = notes {
             let _ = writeln!(out, "\n:::notes\n{n}\n:::");
         }
         out.push_str(":::\n\n");
     }
 
-    Ok(out.trim_end().to_owned() + "\n")
+    let mode = if assets.is_empty() {
+        StorageMode::PlainText
+    } else {
+        StorageMode::CompressedZip
+    };
+    Ok(DemenContainer {
+        source: out.trim_end().to_owned() + "\n",
+        assets,
+        mode,
+    })
+}
+
+fn is_supported_image_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".png")
+        || lower.ends_with(".jpg")
+        || lower.ends_with(".jpeg")
+        || lower.ends_with(".webp")
+        || lower.ends_with(".svg")
 }
 
 #[allow(clippy::type_complexity)]
 fn parse_pptx_slide_xml(
     xml: &str,
-) -> Result<(Option<String>, Vec<String>, Vec<Vec<Vec<String>>>), DocError> {
+) -> Result<
+    (
+        Option<String>,
+        Vec<String>,
+        Vec<Vec<Vec<String>>>,
+        Vec<String>,
+    ),
+    DocError,
+> {
     let mut reader = Reader::from_str(xml);
     let mut buf = Vec::new();
     let mut title: Option<String> = None;
     let mut body: Vec<String> = Vec::new();
     let mut tables: Vec<Vec<Vec<String>>> = Vec::new();
+    let mut embed_rids: Vec<String> = Vec::new();
 
     let mut in_sp = false;
     let mut is_title_shape = false;
@@ -771,6 +918,15 @@ fn parse_pptx_slide_xml(
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(e)) => match e.local_name().as_ref() {
+                b"blip" => {
+                    for attr in e.attributes().flatten() {
+                        if attr.key.local_name().as_ref() == b"embed"
+                            && let Ok(v) = attr.unescape_value()
+                        {
+                            embed_rids.push(v.into_owned());
+                        }
+                    }
+                }
                 b"sp" => {
                     in_sp = true;
                     is_title_shape = false;
@@ -802,8 +958,17 @@ fn parse_pptx_slide_xml(
                 b"t" if in_p => in_t = true,
                 _ => {}
             },
-            Ok(Event::Empty(e)) => {
-                if e.local_name().as_ref() == b"ph" && in_sp {
+            Ok(Event::Empty(e)) => match e.local_name().as_ref() {
+                b"blip" => {
+                    for attr in e.attributes().flatten() {
+                        if attr.key.local_name().as_ref() == b"embed"
+                            && let Ok(v) = attr.unescape_value()
+                        {
+                            embed_rids.push(v.into_owned());
+                        }
+                    }
+                }
+                b"ph" if in_sp => {
                     for attr in e.attributes().flatten() {
                         if attr.key.local_name().as_ref() == b"type"
                             && let Ok(v) = attr.unescape_value()
@@ -813,9 +978,12 @@ fn parse_pptx_slide_xml(
                         }
                     }
                 }
-            }
+                _ => {}
+            },
             Ok(Event::Text(t)) if in_p && in_t => {
-                let s = t.decode().map_err(|e| DocError::InvalidContainer(e.to_string()))?;
+                let s = t
+                    .decode()
+                    .map_err(|e| DocError::InvalidContainer(e.to_string()))?;
                 cur_p.push_str(&unescape_xml(&s));
             }
             Ok(Event::End(e)) => match e.local_name().as_ref() {
@@ -872,7 +1040,7 @@ fn parse_pptx_slide_xml(
         buf.clear();
     }
 
-    Ok((title, body, tables))
+    Ok((title, body, tables, embed_rids))
 }
 
 fn parse_pptx_notes_xml(xml: &str) -> Result<String, DocError> {
@@ -922,7 +1090,9 @@ fn parse_pptx_notes_xml(xml: &str) -> Result<String, DocError> {
                 }
             }
             Ok(Event::Text(t)) if in_p && in_t => {
-                let s = t.decode().map_err(|e| DocError::InvalidContainer(e.to_string()))?;
+                let s = t
+                    .decode()
+                    .map_err(|e| DocError::InvalidContainer(e.to_string()))?;
                 cur_p.push_str(&unescape_xml(&s));
             }
             Ok(Event::End(e)) => match e.local_name().as_ref() {

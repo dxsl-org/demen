@@ -71,7 +71,9 @@ fn format_number(n: f64, spec: FormatSpec) -> String {
         }
         FormatSpec::Int => format_grouped(clean, 0, '.', ','),
         FormatSpec::Num(decimals) => format_grouped(clean, decimals, '.', ','),
-        FormatSpec::Pct(decimals) => format!("{}%", format_grouped(clean * 100.0, decimals, '.', ',')),
+        FormatSpec::Pct(decimals) => {
+            format!("{}%", format_grouped(clean * 100.0, decimals, '.', ','))
+        }
         FormatSpec::Vnd => format!("{} ₫", format_grouped(clean, 0, '.', ',')),
         FormatSpec::Usd => {
             if clean < 0.0 {

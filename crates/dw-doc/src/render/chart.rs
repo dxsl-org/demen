@@ -32,7 +32,9 @@ impl ChartKind {
             "donut" | "doughnut" => Ok(Self::Donut),
             "scatter" => Ok(Self::Scatter),
             "combo" => Ok(Self::Combo),
-            other => Err(DocError::Render(format!("unsupported chart type `{other}`"))),
+            other => Err(DocError::Render(format!(
+                "unsupported chart type `{other}`"
+            ))),
         }
     }
 }
@@ -115,7 +117,15 @@ pub fn render_chart(
 
     match kind {
         ChartKind::Pie | ChartKind::Donut => {
-            draw_pie(&mut svg, &data, kind == ChartKind::Donut, width as f64, height as f64, top_pad, theme)?;
+            draw_pie(
+                &mut svg,
+                &data,
+                kind == ChartKind::Donut,
+                width as f64,
+                height as f64,
+                top_pad,
+                theme,
+            )?;
         }
         ChartKind::Bar => {
             draw_horizontal_bar(&mut svg, &data, width as f64, height as f64, top_pad, theme);
@@ -124,7 +134,15 @@ pub fn render_chart(
             draw_scatter(&mut svg, &data, width as f64, height as f64, top_pad, theme)?;
         }
         ChartKind::Column | ChartKind::Line | ChartKind::Area | ChartKind::Combo => {
-            draw_cartesian(&mut svg, kind, &data, width as f64, height as f64, top_pad, theme);
+            draw_cartesian(
+                &mut svg,
+                kind,
+                &data,
+                width as f64,
+                height as f64,
+                top_pad,
+                theme,
+            );
         }
     }
 
@@ -158,10 +176,9 @@ fn prepare_data(chart: &ChartBlock, sheet: &EvaluatedSheet) -> Result<PreparedDa
         (0..col_count)
             .filter(|&c| {
                 c != x_col
-                    && sheet
-                        .rows
-                        .iter()
-                        .any(|r| matches!(r.get(c).map(|cell| &cell.value), Some(CellVal::Number(_))))
+                    && sheet.rows.iter().any(|r| {
+                        matches!(r.get(c).map(|cell| &cell.value), Some(CellVal::Number(_)))
+                    })
             })
             .collect()
     } else {
@@ -524,7 +541,9 @@ fn draw_scatter(
         x_hi = x_hi.max(*x);
     }
     if !x_lo.is_finite() {
-        return Err(DocError::Render("scatter chart has no finite X values".into()));
+        return Err(DocError::Render(
+            "scatter chart has no finite X values".into(),
+        ));
     }
     let (y_lo, y_hi) = data_min_max(&data.series);
     let x_ticks = nice_ticks(x_lo, x_hi, 5);

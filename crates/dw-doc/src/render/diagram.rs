@@ -7,7 +7,10 @@ use crate::ast::DiagramBlock;
 use crate::render::{RenderTheme, RenderedVisual, truncate_chars as truncate_words, xml_esc};
 
 /// Renders a [`DiagramBlock`] into a structured vector [`RenderedVisual`].
-pub fn render_diagram(diagram: &DiagramBlock, theme: &RenderTheme) -> Result<RenderedVisual, DocError> {
+pub fn render_diagram(
+    diagram: &DiagramBlock,
+    theme: &RenderTheme,
+) -> Result<RenderedVisual, DocError> {
     match diagram.diagram_type.trim().to_ascii_lowercase().as_str() {
         "" | "flowchart" | "flow" => render_flowchart(diagram, theme),
         "sequence" | "seq" => render_sequence(diagram, theme),
@@ -49,7 +52,10 @@ struct FlowEdge {
     style: EdgeStyle,
 }
 
-fn render_flowchart(diagram: &DiagramBlock, theme: &RenderTheme) -> Result<RenderedVisual, DocError> {
+fn render_flowchart(
+    diagram: &DiagramBlock,
+    theme: &RenderTheme,
+) -> Result<RenderedVisual, DocError> {
     let mut horizontal = true;
     let mut nodes: BTreeMap<String, FlowNode> = BTreeMap::new();
     let mut node_order: Vec<String> = Vec::new();
@@ -61,7 +67,10 @@ fn render_flowchart(diagram: &DiagramBlock, theme: &RenderTheme) -> Result<Rende
             continue;
         }
         let lower = line.to_ascii_lowercase();
-        if lower.starts_with("flowchart ") || lower.starts_with("graph ") || lower.starts_with("direction:") {
+        if lower.starts_with("flowchart ")
+            || lower.starts_with("graph ")
+            || lower.starts_with("direction:")
+        {
             if lower.contains("td") || lower.contains("tb") {
                 horizontal = false;
             } else if lower.contains("lr") {
@@ -116,11 +125,17 @@ fn render_flowchart(diagram: &DiagramBlock, theme: &RenderTheme) -> Result<Rende
 
     let (width, height) = if horizontal {
         let w = pad * 2.0 + (max_layer + 1) as f64 * node_w + max_layer as f64 * gap_main;
-        let h = title_h + pad + max_lane as f64 * node_h + (max_lane.saturating_sub(1)) as f64 * gap_cross + 20.0;
+        let h = title_h
+            + pad
+            + max_lane as f64 * node_h
+            + (max_lane.saturating_sub(1)) as f64 * gap_cross
+            + 20.0;
         (w.max(360.0) as f32, h.max(200.0) as f32)
     } else {
-        let w = pad * 2.0 + max_lane as f64 * node_w + (max_lane.saturating_sub(1)) as f64 * gap_cross;
-        let h = title_h + pad + (max_layer + 1) as f64 * node_h + max_layer as f64 * gap_main + 20.0;
+        let w =
+            pad * 2.0 + max_lane as f64 * node_w + (max_lane.saturating_sub(1)) as f64 * gap_cross;
+        let h =
+            title_h + pad + (max_layer + 1) as f64 * node_h + max_layer as f64 * gap_main + 20.0;
         (w.max(360.0) as f32, h.max(240.0) as f32)
     };
 
@@ -153,8 +168,12 @@ fn render_flowchart(diagram: &DiagramBlock, theme: &RenderTheme) -> Result<Rende
     );
 
     for edge in &edges {
-        let Some(&(x1, y1)) = pos.get(&edge.from) else { continue };
-        let Some(&(x2, y2)) = pos.get(&edge.to) else { continue };
+        let Some(&(x1, y1)) = pos.get(&edge.from) else {
+            continue;
+        };
+        let Some(&(x2, y2)) = pos.get(&edge.to) else {
+            continue;
+        };
         let l1 = layers.get(&edge.from).copied().unwrap_or(0);
         let l2 = layers.get(&edge.to).copied().unwrap_or(0);
 
@@ -163,7 +182,11 @@ fn render_flowchart(diagram: &DiagramBlock, theme: &RenderTheme) -> Result<Rende
             EdgeStyle::Dashed => " stroke-dasharray=\"5,4\"",
             EdgeStyle::Thick => "",
         };
-        let sw = if edge.style == EdgeStyle::Thick { "2.8" } else { "1.6" };
+        let sw = if edge.style == EdgeStyle::Thick {
+            "2.8"
+        } else {
+            "1.6"
+        };
 
         let (sx, sy, ex, ey) = if horizontal {
             if l2 > l1 {
@@ -189,7 +212,10 @@ fn render_flowchart(diagram: &DiagramBlock, theme: &RenderTheme) -> Result<Rende
                 "  <path d=\"M {sx:.1} {sy:.1} C {cx1:.1} {cy1:.1}, {cx2:.1} {cy2:.1}, {ex:.1} {ey:.1}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{sw}\"{dash} marker-end=\"url(#flow-arrow)\"/>",
                 xml_esc(&theme.axis)
             );
-            ((sx + ex) * 0.5 + if horizontal { 0.0 } else { arc * 0.75 }, (sy + ey) * 0.5 + if horizontal { arc * 0.75 } else { 0.0 })
+            (
+                (sx + ex) * 0.5 + if horizontal { 0.0 } else { arc * 0.75 },
+                (sy + ey) * 0.5 + if horizontal { arc * 0.75 } else { 0.0 },
+            )
         } else {
             let _ = writeln!(
                 svg,
@@ -221,7 +247,9 @@ fn render_flowchart(diagram: &DiagramBlock, theme: &RenderTheme) -> Result<Rende
 
     for id in &node_order {
         let Some(node) = nodes.get(id) else { continue };
-        let Some(&(cx, cy)) = pos.get(id) else { continue };
+        let Some(&(cx, cy)) = pos.get(id) else {
+            continue;
+        };
         let x = cx - node_w * 0.5;
         let y = cy - node_h * 0.5;
         match node.shape {
@@ -431,7 +459,10 @@ struct SeqMsg {
     text: String,
 }
 
-fn render_sequence(diagram: &DiagramBlock, theme: &RenderTheme) -> Result<RenderedVisual, DocError> {
+fn render_sequence(
+    diagram: &DiagramBlock,
+    theme: &RenderTheme,
+) -> Result<RenderedVisual, DocError> {
     let mut participants: Vec<String> = Vec::new();
     let mut aliases: HashMap<String, String> = HashMap::new();
     let mut msgs: Vec<SeqMsg> = Vec::new();
@@ -534,7 +565,11 @@ fn render_sequence(diagram: &DiagramBlock, theme: &RenderTheme) -> Result<Render
         let y = line_top + 32.0 + idx as f64 * msg_step;
         let x1 = x_map[&m.from];
         let x2 = x_map[&m.to];
-        let dash = if m.dashed { " stroke-dasharray=\"5,4\"" } else { "" };
+        let dash = if m.dashed {
+            " stroke-dasharray=\"5,4\""
+        } else {
+            ""
+        };
         if (x1 - x2).abs() < 1.0 {
             let _ = writeln!(
                 svg,
@@ -574,7 +609,10 @@ fn render_sequence(diagram: &DiagramBlock, theme: &RenderTheme) -> Result<Render
     Ok(RenderedVisual { svg, width, height })
 }
 
-fn render_timeline(diagram: &DiagramBlock, theme: &RenderTheme) -> Result<RenderedVisual, DocError> {
+fn render_timeline(
+    diagram: &DiagramBlock,
+    theme: &RenderTheme,
+) -> Result<RenderedVisual, DocError> {
     let mut items: Vec<(String, String)> = Vec::new();
     for raw in diagram.body.lines() {
         let line = raw.trim().trim_start_matches('-').trim();

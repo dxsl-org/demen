@@ -196,12 +196,7 @@ fn read_optional_bracket(tokens: &[Tok], pos: &mut usize) -> Option<String> {
     Some(convert_seq(&inner, &mut sub, false, false))
 }
 
-fn convert_seq(
-    tokens: &[Tok],
-    pos: &mut usize,
-    stop_on_rbrace: bool,
-    stop_on_end: bool,
-) -> String {
+fn convert_seq(tokens: &[Tok], pos: &mut usize, stop_on_rbrace: bool, stop_on_end: bool) -> String {
     let mut out = String::new();
     while *pos < tokens.len() {
         match &tokens[*pos] {
@@ -501,8 +496,7 @@ fn push_piece(out: &mut String, piece: &str) {
     }
     let needs_sep = match (out.chars().next_back(), piece.chars().next()) {
         (Some(a), Some(b)) => {
-            (a.is_ascii_alphanumeric() || a == '.')
-                && (b.is_ascii_alphanumeric() || b == '\\')
+            (a.is_ascii_alphanumeric() || a == '.') && (b.is_ascii_alphanumeric() || b == '\\')
         }
         _ => false,
     };
@@ -644,8 +638,8 @@ fn map_symbol_or_func(cmd: &str) -> &str {
         "parallel" => "parallel",
         // Standard functions
         "sin" | "cos" | "tan" | "cot" | "sec" | "csc" | "arcsin" | "arccos" | "arctan" | "sinh"
-        | "cosh" | "tanh" | "coth" | "log" | "ln" | "lg" | "exp" | "min" | "max" | "sup" | "inf"
-        | "det" | "gcd" | "arg" | "deg" | "dim" | "ker" | "Pr" => cmd,
+        | "cosh" | "tanh" | "coth" | "log" | "ln" | "lg" | "exp" | "min" | "max" | "sup"
+        | "inf" | "det" | "gcd" | "arg" | "deg" | "dim" | "ker" | "Pr" => cmd,
         other => other,
     }
 }

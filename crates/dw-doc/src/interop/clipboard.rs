@@ -92,7 +92,11 @@ pub(crate) fn format_rows_as_sheet(sheet_id: &str, rows: &[Vec<String>]) -> Stri
     }
     let cols = rows.iter().map(Vec::len).max().unwrap_or(1).max(1);
     let clean_id = sheet_id.trim().trim_start_matches("tbl:");
-    let id = if clean_id.is_empty() { "pasted" } else { clean_id };
+    let id = if clean_id.is_empty() {
+        "pasted"
+    } else {
+        clean_id
+    };
 
     let mut out = String::new();
     let _ = writeln!(out, "```sheet {{#tbl:{id}}}");
@@ -199,9 +203,23 @@ fn parse_html_row_cells(row_html: &str) -> Vec<String> {
 }
 
 fn looks_like_block_html(lower: &str) -> bool {
-    ["<h1", "<h2", "<h3", "<h4", "<p", "<ul", "<ol", "<li", "<blockquote", "<strong", "<b", "<em", "<i"]
-        .iter()
-        .any(|tag| lower.contains(tag))
+    [
+        "<h1",
+        "<h2",
+        "<h3",
+        "<h4",
+        "<p",
+        "<ul",
+        "<ol",
+        "<li",
+        "<blockquote",
+        "<strong",
+        "<b",
+        "<em",
+        "<i",
+    ]
+    .iter()
+    .any(|tag| lower.contains(tag))
 }
 
 fn html_prose_to_markdown(html: &str) -> String {
@@ -328,7 +346,10 @@ pub(crate) fn decode_html_entities(input: &str) -> String {
         let after = &rest[pos + 2..];
         if let Some(semi) = after.find(';') {
             let num_str = &after[..semi];
-            let parsed = if let Some(hex) = num_str.strip_prefix('x').or_else(|| num_str.strip_prefix('X')) {
+            let parsed = if let Some(hex) = num_str
+                .strip_prefix('x')
+                .or_else(|| num_str.strip_prefix('X'))
+            {
                 u32::from_str_radix(hex, 16).ok()
             } else {
                 num_str.parse::<u32>().ok()

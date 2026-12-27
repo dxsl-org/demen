@@ -3,19 +3,21 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::io::{Cursor, Read, Write as _};
 
-use docx_rs::{
-    AlignmentType, Docx, Paragraph, Pic, Run, Table, TableCell, TableRow, WidthType,
-};
+use docx_rs::{AlignmentType, Docx, Paragraph, Pic, Run, Table, TableCell, TableRow, WidthType};
 
 use crate::DocError;
 use crate::ast::{Block, DemenDocument, SheetBlock};
 use crate::calc::{CellVal, EvaluatedDocument, col_to_letters};
+use crate::interop::prose::{
+    ProseChunk, RichSpan, format_inline_math_unicode, parse_paragraph_chunks,
+};
 use crate::parser::normalize_id;
 use crate::render::{
     RenderTheme, chart::render_chart, diagram::render_diagram, math::render_math,
-    plot::render_plot, rasterize_svg_to_png_300dpi, xml_esc,
+    normalize_asset_to_png, plot::render_plot, rasterize_svg_to_png_300dpi, xml_esc,
 };
 use crate::slides::{project_slides, resolve_inline_text};
+use crate::storage::lookup_asset;
 
 fn write_ooxml_zip(entries: BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>, DocError> {
     let zip_err = |e: zip::result::ZipError| DocError::Zip(e.to_string());
@@ -92,7 +94,9 @@ fn collect_all_sheets(blocks: &[Block]) -> Vec<&SheetBlock> {
 pub fn export_xlsx(doc: &DemenDocument, eval: &EvaluatedDocument) -> Result<Vec<u8>, DocError> {
     let sheets = collect_all_sheets(&doc.blocks);
     if sheets.is_empty() {
-        return Err(DocError::Render("no sheets found in .demen document".into()));
+        return Err(DocError::Render(
+            "no sheets found in .demen document".into(),
+        ));
     }
 
     // Build Excel-safe tab names and alias mapping (`tbl:q3` -> `q3`) so cross-sheet formulas stay valid.
@@ -315,8 +319,23 @@ pub fn export_docx(
     eval: &EvaluatedDocument,
     theme: &RenderTheme,
 ) -> Result<Vec<u8>, DocError> {
+    let empty = BTreeMap::new();
+    export_docx_with_assets(doc, eval, theme, &empty)
+}
+
+/// Exports a `.demen` document with embedded ZIP binary assets to `.docx`.
+pub fn export_docx_with_assets(
+    doc: &DemenDocument,
+    eval: &EvaluatedDocument,
+    theme: &RenderTheme,
+    assets: &BTreeMap<String, Vec<u8>>,
+) -> Result<Vec<u8>, DocError> {
     let mut docx = Docx::new();
-    let title = doc.frontmatter.title.as_deref().unwrap_or("Tài liệu .demen");
+    let title = doc
+        .frontmatter
+        .title
+        .as_deref()
+        .unwrap_or("Tài liệu .demen");
 
     docx = docx.add_paragraph(
         Paragraph::new()
@@ -344,15 +363,73 @@ pub fn export_docx(
                 );
             }
             Block::Paragraph { inlines, .. } => {
-                let text = resolve_inline_text(inlines, eval);
-                docx = docx.add_paragraph(Paragraph::new().add_run(Run::new().add_text(&text)));
+                for chunk in parse_paragraph_chunks(inlines, eval) {
+                    match chunk {
+                        ProseChunk::Paragraph(spans) => {
+                            docx =
+                                docx.add_paragraph(docx_paragraph_from_spans(&spans, None, false));
+                        }
+                        ProseChunk::BulletList(items) => {
+                            for item in items {
+                                docx = docx.add_paragraph(docx_paragraph_from_spans(
+                                    &item,
+                                    Some("• "),
+                                    false,
+                                ));
+                            }
+                        }
+                        ProseChunk::OrderedList(items) => {
+                            for (i, item) in items.into_iter().enumerate() {
+                                let prefix = format!("{}. ", i + 1);
+                                docx = docx.add_paragraph(docx_paragraph_from_spans(
+                                    &item,
+                                    Some(&prefix),
+                                    false,
+                                ));
+                            }
+                        }
+                        ProseChunk::Blockquote(lines) => {
+                            for line in lines {
+                                docx = docx.add_paragraph(docx_paragraph_from_spans(
+                                    &line,
+                                    Some("│ "),
+                                    true,
+                                ));
+                            }
+                        }
+                        ProseChunk::Image { alt, target } => {
+                            if let Some((key, data)) = lookup_asset(assets, &target)
+                                && let Ok((png, w, h)) = normalize_asset_to_png(key, data)
+                            {
+                                docx = add_png_image_to_docx(
+                                    docx,
+                                    png,
+                                    w as f32,
+                                    h as f32,
+                                    &mut next_pic_idx,
+                                );
+                                if !alt.trim().is_empty() {
+                                    docx = docx.add_paragraph(
+                                        Paragraph::new()
+                                            .align(AlignmentType::Center)
+                                            .add_run(Run::new().italic().add_text(alt.trim())),
+                                    );
+                                }
+                            } else {
+                                let label = if alt.is_empty() { target } else { alt };
+                                docx = docx.add_paragraph(Paragraph::new().add_run(
+                                    Run::new().italic().add_text(format!("[Ảnh: {label}]")),
+                                ));
+                            }
+                        }
+                    }
+                }
             }
             Block::Sheet(sheet) => {
                 if let Some(ev) = eval.sheet(&sheet.id) {
                     if let Some(t) = &ev.title {
-                        docx = docx.add_paragraph(
-                            Paragraph::new().add_run(Run::new().bold().add_text(t)),
-                        );
+                        docx = docx
+                            .add_paragraph(Paragraph::new().add_run(Run::new().bold().add_text(t)));
                     }
                     let mut rows = Vec::with_capacity(ev.rows.len() + 1);
                     let hdr_cells: Vec<TableCell> = ev
@@ -374,8 +451,9 @@ pub fn export_docx(
                                 } else {
                                     &c.raw
                                 };
-                                TableCell::new()
-                                    .add_paragraph(Paragraph::new().add_run(Run::new().add_text(txt)))
+                                TableCell::new().add_paragraph(
+                                    Paragraph::new().add_run(Run::new().add_text(txt)),
+                                )
                             })
                             .collect();
                         rows.push(TableRow::new(cells));
@@ -386,36 +464,90 @@ pub fn export_docx(
             }
             Block::Chart(c) => {
                 if let Ok(vis) = render_chart(c, eval, theme) {
-                    docx = add_svg_image_to_docx(docx, &vis.svg, vis.width, vis.height, &mut next_pic_idx)?;
+                    docx = add_svg_image_to_docx(
+                        docx,
+                        &vis.svg,
+                        vis.width,
+                        vis.height,
+                        &mut next_pic_idx,
+                    )?;
                 }
             }
             Block::Plot(p) => {
                 if let Ok(vis) = render_plot(p, theme) {
-                    docx = add_svg_image_to_docx(docx, &vis.svg, vis.width, vis.height, &mut next_pic_idx)?;
+                    docx = add_svg_image_to_docx(
+                        docx,
+                        &vis.svg,
+                        vis.width,
+                        vis.height,
+                        &mut next_pic_idx,
+                    )?;
                 }
             }
             Block::Diagram(d) => {
                 if let Ok(vis) = render_diagram(d, theme) {
-                    docx = add_svg_image_to_docx(docx, &vis.svg, vis.width, vis.height, &mut next_pic_idx)?;
+                    docx = add_svg_image_to_docx(
+                        docx,
+                        &vis.svg,
+                        vis.width,
+                        vis.height,
+                        &mut next_pic_idx,
+                    )?;
                 }
             }
             Block::MathDisplay { syntax, body, .. } => {
                 if let Ok(vis) = render_math(body, *syntax, true, theme) {
-                    docx = add_svg_image_to_docx(docx, &vis.svg, vis.width, vis.height, &mut next_pic_idx)?;
+                    docx = add_svg_image_to_docx(
+                        docx,
+                        &vis.svg,
+                        vis.width,
+                        vis.height,
+                        &mut next_pic_idx,
+                    )?;
                 }
             }
             Block::CodeBlock { body, .. } => {
-                docx = docx.add_paragraph(
-                    Paragraph::new().add_run(Run::new().add_text(body)),
-                );
+                docx = docx.add_paragraph(Paragraph::new().add_run(Run::new().add_text(body)));
             }
             Block::Slide(s) => {
                 let label = format!("Slide: {}", s.title.as_deref().unwrap_or(&s.id));
+                docx = docx
+                    .add_paragraph(Paragraph::new().add_run(Run::new().italic().add_text(&label)));
+            }
+            Block::References(r) => {
+                let heading = r.title.as_deref().unwrap_or("Tài liệu tham khảo");
                 docx = docx.add_paragraph(
-                    Paragraph::new().add_run(Run::new().italic().add_text(&label)),
+                    Paragraph::new()
+                        .style("Heading2")
+                        .add_run(Run::new().bold().add_text(heading)),
                 );
+                if !eval.citations.is_empty() {
+                    for c in &eval.citations {
+                        let line = format!("[{}] {}", c.number, c.text);
+                        docx = docx
+                            .add_paragraph(Paragraph::new().add_run(Run::new().add_text(&line)));
+                    }
+                } else {
+                    for (idx, (_, text)) in r.entries.iter().enumerate() {
+                        let line = format!("[{}] {text}", idx + 1);
+                        docx = docx
+                            .add_paragraph(Paragraph::new().add_run(Run::new().add_text(&line)));
+                    }
+                }
             }
             Block::ThematicBreak { .. } => {}
+        }
+    }
+
+    if !eval.citations.is_empty() && !doc.blocks.iter().any(|b| matches!(b, Block::References(_))) {
+        docx = docx.add_paragraph(
+            Paragraph::new()
+                .style("Heading2")
+                .add_run(Run::new().bold().add_text("Tài liệu tham khảo")),
+        );
+        for c in &eval.citations {
+            let line = format!("[{}] {}", c.number, c.text);
+            docx = docx.add_paragraph(Paragraph::new().add_run(Run::new().add_text(&line)));
         }
     }
 
@@ -426,15 +558,51 @@ pub fn export_docx(
     normalize_docx_zip(buf.into_inner())
 }
 
-fn add_svg_image_to_docx(
+fn docx_paragraph_from_spans(
+    spans: &[RichSpan],
+    prefix: Option<&str>,
+    force_italic: bool,
+) -> Paragraph {
+    let mut p = Paragraph::new();
+    if let Some(pre) = prefix {
+        let mut r = Run::new().add_text(pre);
+        if force_italic {
+            r = r.italic();
+        }
+        p = p.add_run(r);
+    }
+    for span in spans {
+        let run = match span {
+            RichSpan::Plain(t) => {
+                let r = Run::new().add_text(t);
+                if force_italic { r.italic() } else { r }
+            }
+            RichSpan::Bold(t) => {
+                let r = Run::new().bold().add_text(t);
+                if force_italic { r.italic() } else { r }
+            }
+            RichSpan::Italic(t) => Run::new().italic().add_text(t),
+            RichSpan::BoldItalic(t) => Run::new().bold().italic().add_text(t),
+            RichSpan::Code(t) => Run::new().add_text(t),
+            RichSpan::Link { label, .. } => {
+                let r = Run::new().add_text(label);
+                if force_italic { r.italic() } else { r }
+            }
+            RichSpan::MathInline(m) => Run::new().italic().add_text(format_inline_math_unicode(m)),
+        };
+        p = p.add_run(run);
+    }
+    p
+}
+
+fn add_png_image_to_docx(
     docx: Docx,
-    svg: &str,
+    png: Vec<u8>,
     logical_w: f32,
     logical_h: f32,
     next_pic_idx: &mut usize,
-) -> Result<Docx, DocError> {
-    let png = rasterize_svg_to_png_300dpi(svg)?;
-    let max_w = 560.0f32;
+) -> Docx {
+    let max_w = 520.0f32;
     let scale = if logical_w > max_w {
         max_w / logical_w
     } else {
@@ -445,10 +613,27 @@ fn add_svg_image_to_docx(
     let mut pic = Pic::new_with_dimensions(png, disp_w, disp_h);
     pic.id = format!("rIdImage{}", *next_pic_idx);
     *next_pic_idx += 1;
-    Ok(docx.add_paragraph(
+    docx.add_paragraph(
         Paragraph::new()
             .align(AlignmentType::Center)
             .add_run(Run::new().add_image(pic)),
+    )
+}
+
+fn add_svg_image_to_docx(
+    docx: Docx,
+    svg: &str,
+    logical_w: f32,
+    logical_h: f32,
+    next_pic_idx: &mut usize,
+) -> Result<Docx, DocError> {
+    let png = rasterize_svg_to_png_300dpi(svg)?;
+    Ok(add_png_image_to_docx(
+        docx,
+        png,
+        logical_w,
+        logical_h,
+        next_pic_idx,
     ))
 }
 
@@ -458,6 +643,17 @@ pub fn export_pptx(
     doc: &DemenDocument,
     eval: &EvaluatedDocument,
     theme: &RenderTheme,
+) -> Result<Vec<u8>, DocError> {
+    let empty = BTreeMap::new();
+    export_pptx_with_assets(doc, eval, theme, &empty)
+}
+
+/// Exports projected `.demen` slides with embedded ZIP binary assets into a 16:9 OOXML `.pptx` deck.
+pub fn export_pptx_with_assets(
+    doc: &DemenDocument,
+    eval: &EvaluatedDocument,
+    theme: &RenderTheme,
+    assets: &BTreeMap<String, Vec<u8>>,
 ) -> Result<Vec<u8>, DocError> {
     let slides = project_slides(doc, eval);
     if slides.is_empty() {
@@ -506,60 +702,98 @@ pub fn export_pptx(
             xml_esc(&slide.title)
         );
 
-        // Partition bullets vs tables vs visuals
-        let mut bullets: Vec<String> = Vec::new();
+        // Partition bullets vs tables vs visuals/embedded images
+        let mut bullets: Vec<Vec<RichSpan>> = Vec::new();
         let mut sheet_ids: Vec<String> = Vec::new();
-        let mut visuals: Vec<(String, f32, f32)> = Vec::new();
+        let mut media_pngs: Vec<Vec<u8>> = Vec::new();
 
         for b in &slide.blocks {
             match b {
                 Block::Heading { level, inlines, .. } if *level > 2 => {
-                    bullets.push(resolve_inline_text(inlines, eval));
+                    bullets.push(vec![RichSpan::Bold(resolve_inline_text(inlines, eval))]);
                 }
                 Block::Paragraph { inlines, .. } => {
-                    let txt = resolve_inline_text(inlines, eval);
-                    for l in txt.lines() {
-                        let t = l.trim().trim_start_matches("- ").trim();
-                        if !t.is_empty() {
-                            bullets.push(t.to_owned());
+                    for chunk in parse_paragraph_chunks(inlines, eval) {
+                        match chunk {
+                            ProseChunk::Paragraph(spans) => bullets.push(spans),
+                            ProseChunk::BulletList(items)
+                            | ProseChunk::OrderedList(items)
+                            | ProseChunk::Blockquote(items) => bullets.extend(items),
+                            ProseChunk::Image { target, .. } => {
+                                if let Some((key, data)) = lookup_asset(assets, &target)
+                                    && let Ok((png, _, _)) = normalize_asset_to_png(key, data)
+                                {
+                                    media_pngs.push(png);
+                                }
+                            }
                         }
                     }
                 }
                 Block::Sheet(s) => sheet_ids.push(s.id.clone()),
                 Block::Chart(c) => {
-                    if let Ok(vis) = render_chart(c, eval, theme) {
-                        visuals.push((vis.svg, vis.width, vis.height));
+                    if let Ok(vis) = render_chart(c, eval, theme)
+                        && let Ok(png) = rasterize_svg_to_png_300dpi(&vis.svg)
+                    {
+                        media_pngs.push(png);
                     }
                 }
                 Block::Plot(p) => {
-                    if let Ok(vis) = render_plot(p, theme) {
-                        visuals.push((vis.svg, vis.width, vis.height));
+                    if let Ok(vis) = render_plot(p, theme)
+                        && let Ok(png) = rasterize_svg_to_png_300dpi(&vis.svg)
+                    {
+                        media_pngs.push(png);
                     }
                 }
                 Block::Diagram(d) => {
-                    if let Ok(vis) = render_diagram(d, theme) {
-                        visuals.push((vis.svg, vis.width, vis.height));
+                    if let Ok(vis) = render_diagram(d, theme)
+                        && let Ok(png) = rasterize_svg_to_png_300dpi(&vis.svg)
+                    {
+                        media_pngs.push(png);
                     }
                 }
                 Block::MathDisplay { syntax, body, .. } => {
-                    if let Ok(vis) = render_math(body, *syntax, true, theme) {
-                        visuals.push((vis.svg, vis.width, vis.height));
+                    if let Ok(vis) = render_math(body, *syntax, true, theme)
+                        && let Ok(png) = rasterize_svg_to_png_300dpi(&vis.svg)
+                    {
+                        media_pngs.push(png);
                     }
                 }
                 _ => {}
             }
         }
 
-        let has_right = !sheet_ids.is_empty() || !visuals.is_empty();
+        let has_right = !sheet_ids.is_empty() || !media_pngs.is_empty();
         if !bullets.is_empty() {
             let body_cx = if has_right { 5_300_000 } else { 10_972_800 };
             let mut paras = String::new();
-            for b in &bullets {
-                let _ = write!(
-                    paras,
-                    "<a:p><a:r><a:rPr lang=\"vi-VN\" sz=\"1700\"/><a:t>{}</a:t></a:r></a:p>",
-                    xml_esc(b)
-                );
+            for spans in &bullets {
+                paras.push_str("<a:p>");
+                for span in spans {
+                    let (text, bold, italic) = match span {
+                        RichSpan::Plain(t) => (t.as_str(), false, false),
+                        RichSpan::Bold(t) => (t.as_str(), true, false),
+                        RichSpan::Italic(t) => (t.as_str(), false, true),
+                        RichSpan::BoldItalic(t) => (t.as_str(), true, true),
+                        RichSpan::Code(t) => (t.as_str(), false, false),
+                        RichSpan::Link { label, .. } => (label.as_str(), false, false),
+                        RichSpan::MathInline(_) => ("", false, true),
+                    };
+                    let owned_math;
+                    let rendered = if let RichSpan::MathInline(m) = span {
+                        owned_math = format_inline_math_unicode(m);
+                        owned_math.as_str()
+                    } else {
+                        text
+                    };
+                    let b_attr = if bold { " b=\"1\"" } else { "" };
+                    let i_attr = if italic { " i=\"1\"" } else { "" };
+                    let _ = write!(
+                        paras,
+                        "<a:r><a:rPr lang=\"vi-VN\" sz=\"1700\"{b_attr}{i_attr}/><a:t>{}</a:t></a:r>",
+                        xml_esc(rendered)
+                    );
+                }
+                paras.push_str("</a:p>");
             }
             let _ = writeln!(
                 shapes_xml,
@@ -567,8 +801,16 @@ pub fn export_pptx(
             );
         }
 
-        let right_x = if bullets.is_empty() { 609_600 } else { 6_200_000 };
-        let right_cx = if bullets.is_empty() { 10_972_800 } else { 5_382_400 };
+        let right_x = if bullets.is_empty() {
+            609_600
+        } else {
+            6_200_000
+        };
+        let right_cx = if bullets.is_empty() {
+            10_972_800
+        } else {
+            5_382_400
+        };
         let mut shape_id = 4usize;
 
         for sid in &sheet_ids {
@@ -579,8 +821,25 @@ pub fn export_pptx(
             }
         }
 
-        for (vi, (svg, _w, _h)) in visuals.into_iter().take(1).enumerate() {
-            let png = rasterize_svg_to_png_300dpi(&svg)?;
+        let pic_count = media_pngs.len().min(2);
+        let top_y = if sheet_ids.is_empty() {
+            1_220_000i64
+        } else {
+            3_650_000i64
+        };
+        let avail_h = if sheet_ids.is_empty() {
+            4_600_000i64
+        } else {
+            2_450_000i64
+        };
+        let gap_y = 140_000i64;
+        let slot_h = if pic_count <= 1 {
+            avail_h
+        } else {
+            (avail_h - gap_y * (pic_count as i64 - 1)) / pic_count as i64
+        };
+
+        for (vi, png) in media_pngs.into_iter().take(2).enumerate() {
             let media_name = format!("image{next_media_id}.png");
             let media_path = format!("ppt/media/{media_name}");
             next_media_id += 1;
@@ -593,11 +852,10 @@ pub fn export_pptx(
                 "  <Relationship Id=\"{rid}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"../media/{media_name}\"/>"
             );
 
-            let pic_y = if sheet_ids.is_empty() { 1_220_000 } else { 3_650_000 + vi as i64 * 100_000 };
-            let pic_cy = if sheet_ids.is_empty() { 4_600_000 } else { 2_450_000 };
+            let pic_y = top_y + vi as i64 * (slot_h + gap_y);
             let _ = writeln!(
                 shapes_xml,
-                "      <p:pic>\n        <p:nvPicPr><p:cNvPr id=\"{shape_id}\" name=\"Visual\"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>\n        <p:blipFill><a:blip r:embed=\"{rid}\"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>\n        <p:spPr><a:xfrm><a:off x=\"{right_x}\" y=\"{pic_y}\"/><a:ext cx=\"{right_cx}\" cy=\"{pic_cy}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr>\n      </p:pic>"
+                "      <p:pic>\n        <p:nvPicPr><p:cNvPr id=\"{shape_id}\" name=\"Visual\"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>\n        <p:blipFill><a:blip r:embed=\"{rid}\"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>\n        <p:spPr><a:xfrm><a:off x=\"{right_x}\" y=\"{pic_y}\"/><a:ext cx=\"{right_cx}\" cy=\"{slot_h}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr>\n      </p:pic>"
             );
             shape_id += 1;
         }

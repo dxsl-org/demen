@@ -11,7 +11,10 @@ const PNG_MAGIC: &[u8] = b"\x89PNG\r\n\x1a\n";
 fn assert_valid_svg_and_png(svg: &str, w: f32, h: f32) {
     assert!(svg.contains("<svg"), "expected <svg root element");
     assert!(svg.contains("</svg>"), "expected closing </svg>");
-    assert!(w > 1.0 && h > 1.0, "expected positive dimensions, got {w}x{h}");
+    assert!(
+        w > 1.0 && h > 1.0,
+        "expected positive dimensions, got {w}x{h}"
+    );
 
     let png_96 = rasterize_svg_to_png(svg, 1.0).expect("rasterize 96dpi");
     assert!(png_96.starts_with(PNG_MAGIC), "expected valid PNG magic");
@@ -43,17 +46,31 @@ fn translates_latex_and_renders_math_to_svg_and_png() {
     assert!(cases.contains(">="), "cases={cases}");
 
     let light = RenderTheme::light();
-    let vis_display = render_math(npv_latex, MathSyntax::Latex, true, &light).expect("render latex display");
-    assert!(vis_display.svg.contains("<path"), "expected glyph paths in math svg");
+    let vis_display =
+        render_math(npv_latex, MathSyntax::Latex, true, &light).expect("render latex display");
+    assert!(
+        vis_display.svg.contains("<path"),
+        "expected glyph paths in math svg"
+    );
     assert_valid_svg_and_png(&vis_display.svg, vis_display.width, vis_display.height);
 
-    let vis_inline = render_math(r"\int_0^1 x^2\,dx = \frac{1}{3}", MathSyntax::Latex, false, &light)
-        .expect("render latex inline");
+    let vis_inline = render_math(
+        r"\int_0^1 x^2\,dx = \frac{1}{3}",
+        MathSyntax::Latex,
+        false,
+        &light,
+    )
+    .expect("render latex inline");
     assert!(vis_inline.svg.contains("<path"));
     assert_valid_svg_and_png(&vis_inline.svg, vis_inline.width, vis_inline.height);
 
-    let vis_typst = render_math(r"sum_(i=1)^n x_i = alpha + beta", MathSyntax::Typst, true, &light)
-        .expect("render typst math");
+    let vis_typst = render_math(
+        r"sum_(i=1)^n x_i = alpha + beta",
+        MathSyntax::Typst,
+        true,
+        &light,
+    )
+    .expect("render typst math");
     assert!(vis_typst.svg.contains("<path"));
     assert_valid_svg_and_png(&vis_typst.svg, vis_typst.width, vis_typst.height);
 }
@@ -73,7 +90,9 @@ fn renders_all_chart_types_bound_to_evaluated_sheet() {
     let eval = parse_and_evaluate(doc_src).expect("parse+eval");
     let light = RenderTheme::light();
 
-    for kind in ["column", "bar", "line", "area", "pie", "donut", "scatter", "combo"] {
+    for kind in [
+        "column", "bar", "line", "area", "pie", "donut", "scatter", "combo",
+    ] {
         let mut opts = BTreeMap::new();
         opts.insert("exclude_last".to_owned(), "true".to_owned());
         let chart = ChartBlock {
