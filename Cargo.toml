@@ -4,10 +4,10 @@ members = ["crates/dw-doc", "crates/dw-ui"]
 exclude = ["vendor/lipos"]
 
 [workspace.package]
-version = "0.0.3"
+version = "0.0.4"
 edition = "2024"
 rust-version = "1.99"
-license = "UNLICENSED"
+license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 dw-doc = { path = "crates/dw-doc" }

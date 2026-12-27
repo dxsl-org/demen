@@ -21,6 +21,7 @@ typst-kit = { version = "0.15.1", default-features = false, features = ["scan-fo
 resvg = "0.47.0"
 quick-xml = "0.38.4"
 docx-rs = "0.4.22"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"
