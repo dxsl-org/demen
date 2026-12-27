@@ -7,6 +7,7 @@ pub mod export_html;
 pub mod export_office;
 pub mod export_pdf;
 pub mod import;
+pub mod prose;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -85,17 +86,22 @@ pub fn export_document_with_assets(
     assets: &BTreeMap<String, Vec<u8>>,
 ) -> Result<Vec<u8>, DocError> {
     match format {
-        DemenExportFormat::HtmlDoc => {
-            Ok(export_html::export_html_document_with_assets(doc, eval, theme, assets).into_bytes())
-        }
+        DemenExportFormat::HtmlDoc => Ok(export_html::export_html_document_with_assets(
+            doc, eval, theme, assets,
+        )
+        .into_bytes()),
         DemenExportFormat::HtmlSlides => {
             Ok(export_html::export_html_slides_with_assets(doc, eval, theme, assets).into_bytes())
         }
-        DemenExportFormat::PdfDoc => export_pdf::export_pdf_document(doc, eval, theme),
-        DemenExportFormat::PdfSlides => export_pdf::export_pdf_slides(doc, eval, theme),
-        DemenExportFormat::Docx => export_office::export_docx(doc, eval, theme),
+        DemenExportFormat::PdfDoc => {
+            export_pdf::export_pdf_document_with_assets(doc, eval, theme, assets)
+        }
+        DemenExportFormat::PdfSlides => {
+            export_pdf::export_pdf_slides_with_assets(doc, eval, theme, assets)
+        }
+        DemenExportFormat::Docx => export_office::export_docx_with_assets(doc, eval, theme, assets),
         DemenExportFormat::Xlsx => export_office::export_xlsx(doc, eval),
-        DemenExportFormat::Pptx => export_office::export_pptx(doc, eval, theme),
+        DemenExportFormat::Pptx => export_office::export_pptx_with_assets(doc, eval, theme, assets),
     }
 }
 

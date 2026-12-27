@@ -82,8 +82,8 @@ fn projects_slides_resolves_inlines_and_rasterizes_16_9_bgra() {
 
 #[test]
 fn embeds_zip_png_asset_into_slide_svg_and_rasterizes_cleanly() {
-    use std::collections::BTreeMap;
     use dw_doc::{add_asset, encode_bgra_to_png, render_slide_svg_with_assets};
+    use std::collections::BTreeMap;
 
     // Build a solid 8x8 BGRA image and encode to PNG
     let mut raw_bgra = Vec::with_capacity(8 * 8 * 4);

@@ -45,7 +45,9 @@ impl DocTemplate {
             DocTemplate::FinanceSheet => {
                 "Bảng tính chi phí – doanh thu có công thức SUM/tỷ lệ liên kết trực tiếp biểu đồ cột."
             }
-            DocTemplate::SlideDeck => "Các khối :::slide 16:9 kèm ghi chú diễn giả và số liệu sống.",
+            DocTemplate::SlideDeck => {
+                "Các khối :::slide 16:9 kèm ghi chú diễn giả và số liệu sống."
+            }
         }
     }
 
@@ -229,11 +231,12 @@ pub enum InsertBlockKind {
     Plot,
     Diagram,
     Slide,
+    References,
     Divider,
 }
 
 impl InsertBlockKind {
-    pub const ALL: [InsertBlockKind; 9] = [
+    pub const ALL: [InsertBlockKind; 10] = [
         InsertBlockKind::Heading,
         InsertBlockKind::Paragraph,
         InsertBlockKind::Sheet,
@@ -242,6 +245,7 @@ impl InsertBlockKind {
         InsertBlockKind::Plot,
         InsertBlockKind::Diagram,
         InsertBlockKind::Slide,
+        InsertBlockKind::References,
         InsertBlockKind::Divider,
     ];
 
@@ -255,6 +259,7 @@ impl InsertBlockKind {
             InsertBlockKind::Plot => "+ Đồ thị",
             InsertBlockKind::Diagram => "+ Sơ đồ",
             InsertBlockKind::Slide => "+ Slide",
+            InsertBlockKind::References => "+ Tham khảo",
             InsertBlockKind::Divider => "+ Ngắt đoạn",
         }
     }
@@ -269,6 +274,7 @@ impl InsertBlockKind {
             InsertBlockKind::Plot => "Đồ thị hàm số (Plot)",
             InsertBlockKind::Diagram => "Sơ đồ quy trình (Diagram)",
             InsertBlockKind::Slide => "Slide trình chiếu 16:9",
+            InsertBlockKind::References => "Danh mục Tài liệu tham khảo",
             InsertBlockKind::Divider => "Đường phân cách",
         }
     }
@@ -333,7 +339,9 @@ impl InsertBlockKind {
             }
             InsertBlockKind::Plot => {
                 let pid = unique_id(&ids, "fig:dothi");
-                format!("```plot {{#{pid} title=\"Đồ thị hàm số\"}}\ndomain: [-5, 5]\ny1: sin(x) + 0.5 * cos(2 * x)\n```")
+                format!(
+                    "```plot {{#{pid} title=\"Đồ thị hàm số\"}}\ndomain: [-5, 5]\ny1: sin(x) + 0.5 * cos(2 * x)\n```"
+                )
             }
             InsertBlockKind::Diagram => {
                 let did = unique_id(&ids, "fig:sodo");
@@ -345,6 +353,12 @@ impl InsertBlockKind {
                 let slid = unique_id(&ids, "slide:trinhchieu");
                 format!(
                     ":::slide {{#{slid} layout=\"default\" title=\"Slide mới\"}}\n- Điểm chính thứ nhất.\n- Điểm chính thứ hai.\n\n:::notes\nGhi chú cho người thuyết trình.\n:::\n:::"
+                )
+            }
+            InsertBlockKind::References => {
+                let rid = unique_id(&ids, "sec:thamkhao");
+                format!(
+                    "```references {{#{rid} title=\"Tài liệu tham khảo\"}}\nsrc-01: Nguyễn Văn A (2026). Báo cáo tài liệu sống hợp nhất .demen.\nsrc-02: Trần Thị B (2025). Phân tích dữ liệu ngoại tuyến bền vững.\n```"
                 )
             }
             InsertBlockKind::Divider => "---".to_owned(),
@@ -384,6 +398,9 @@ fn collect_ids(
             Block::Slide(slide) => {
                 ids.insert(normalize_id(&slide.id).to_owned());
                 collect_ids(&slide.blocks, ids, first_sheet);
+            }
+            Block::References(r) => {
+                ids.insert(normalize_id(&r.id).to_owned());
             }
             _ => {}
         }

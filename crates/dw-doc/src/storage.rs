@@ -112,10 +112,7 @@ pub fn save_file(
     Ok(mode)
 }
 
-fn select_mode(
-    container: &DemenContainer,
-    policy: StoragePolicy,
-) -> Result<StorageMode, DocError> {
+fn select_mode(container: &DemenContainer, policy: StoragePolicy) -> Result<StorageMode, DocError> {
     match policy {
         StoragePolicy::PlainText => {
             if !container.assets.is_empty() {
@@ -200,7 +197,9 @@ fn read_zip_container(bytes: &[u8]) -> Result<DemenContainer, DocError> {
     }
 
     let source = source_opt.ok_or_else(|| {
-        DocError::InvalidContainer(format!("missing `{DOCUMENT_ENTRY}` in compressed container"))
+        DocError::InvalidContainer(format!(
+            "missing `{DOCUMENT_ENTRY}` in compressed container"
+        ))
     })?;
 
     Ok(DemenContainer {
@@ -329,6 +328,20 @@ pub fn add_asset(
     }
     assets.insert(candidate.clone(), bytes);
     candidate
+}
+
+/// Removes any entries in `assets` that are no longer referenced anywhere in `source`.
+/// Returns the number of pruned asset entries.
+pub fn prune_unused_assets(source: &str, assets: &mut BTreeMap<String, Vec<u8>>) -> usize {
+    let before = assets.len();
+    assets.retain(|key, _| {
+        if source.contains(key.as_str()) {
+            return true;
+        }
+        let bare = key.strip_prefix("assets/").unwrap_or(key);
+        !bare.is_empty() && source.contains(bare)
+    });
+    before - assets.len()
 }
 
 /// Returns the MIME content type for an embedded `.demen` asset path.

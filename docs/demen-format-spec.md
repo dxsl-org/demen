@@ -150,7 +150,16 @@ Ngoài khối `:::slide`, bất kỳ tiêu đề nào gắn `{.slide}` đều c�
 ### 3.8. Tham chiếu chéo & Trích dẫn
 
 - Tham chiếu tự động đánh số: `@tbl:<id>` (`Bảng N`), `@fig:<id>` (`Hình N`), `@eq:<id>` (`Phương trình (N)`), `@sec:<id>`.
-- Trích dẫn nguồn tham khảo: `[@src-01]`.
+- Trích dẫn nguồn tham khảo: `[@src-01]` hoặc đa trích dẫn `[@src-01; @src-02]`. Khi tài liệu khai báo danh mục nguồn trong frontmatter `references:` hoặc khối ```` ```references ````:
+
+````markdown
+```references {#sec:thamkhao title="Tài liệu tham khảo"}
+src-01: Nguyễn Văn A (2026). Báo cáo tài liệu sống hợp nhất .demen.
+src-02: Trần Thị B (2025). Phân tích dữ liệu ngoại tuyến bền vững.
+```
+````
+
+Demen tự động đánh số `[1]`, `[2]` theo thứ tự xuất hiện trích dẫn đầu tiên, kiểm tra khóa trích dẫn thiếu (báo `BrokenReference`) và kết xuất đồng bộ mục **Tài liệu tham khảo** trên giao diện tài liệu, HTML, PDF và DOCX.
 
 ---
 

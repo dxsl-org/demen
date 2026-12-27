@@ -3,10 +3,10 @@ resolver = "3"
 members = ["crates/dw-doc", "crates/dw-ui"]
 
 [workspace.package]
-version = "0.0.3"
+version = "0.0.4"
 edition = "2024"
 rust-version = "1.99"
-license = "UNLICENSED"
+license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 dw-doc = { path = "crates/dw-doc" }
@@ -19,10 +19,10 @@ sha2 = "0.11.1"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 
-lipos = { version = "0.5.1", features = ["std", "color-glyphs", "svg", "image-decode", "image-webp"] }
-lipos-winit = "0.5.1"
-lipos-fonts = "0.5.1"
-lipos-designs = "0.5.1"
+lipos = { version = "0.5.2", features = ["std", "color-glyphs", "svg", "image-decode", "image-webp"] }
+lipos-winit = "0.5.2"
+lipos-fonts = "0.5.2"
+lipos-designs = "0.5.2"
 
 [profile.dev.package."*"]
 opt-level = 1

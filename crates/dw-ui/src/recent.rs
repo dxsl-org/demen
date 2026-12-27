@@ -1,9 +1,70 @@
-//! Lightweight offline JSON persistence for recently opened `.demen` documents.
+//! Lightweight offline JSON persistence for recently opened `.demen` documents
+//! and user UI preferences (`settings.json`).
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
+
 const MAX_RECENT: usize = 12;
+
+/// Persisted user UI preferences (`appearance` theme key and outline sidebar visibility).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiPreferences {
+    pub appearance: String,
+    pub show_outline: bool,
+}
+
+impl Default for UiPreferences {
+    fn default() -> Self {
+        Self {
+            appearance: "cellos_light".to_owned(),
+            show_outline: true,
+        }
+    }
+}
+
+/// Returns the sibling `settings.json` path corresponding to `recent_file`.
+pub fn settings_file_for_recent(recent_file: &Path) -> PathBuf {
+    recent_file.with_file_name("settings.json")
+}
+
+/// Returns the default config file path for Demen's UI preferences.
+pub fn default_settings_file() -> Option<PathBuf> {
+    default_recent_file().map(|p| settings_file_for_recent(&p))
+}
+
+/// Loads UI preferences from `path`, falling back to defaults if missing or corrupt.
+pub fn load_preferences_from(path: &Path) -> UiPreferences {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return UiPreferences::default();
+    };
+    serde_json::from_str::<UiPreferences>(&text).unwrap_or_default()
+}
+
+/// Saves UI preferences cleanly as pretty JSON to `path`.
+pub fn save_preferences_to(path: &Path, prefs: &UiPreferences) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(prefs) {
+        let _ = std::fs::write(path, json);
+    }
+}
+
+/// Loads UI preferences from the user's default Demen config directory.
+pub fn load_preferences() -> UiPreferences {
+    default_settings_file()
+        .map(|p| load_preferences_from(&p))
+        .unwrap_or_default()
+}
+
+/// Saves UI preferences into the user's default Demen config directory.
+pub fn save_preferences(prefs: &UiPreferences) {
+    if let Some(path) = default_settings_file() {
+        save_preferences_to(&path, prefs);
+    }
+}
 
 /// Returns the portable `data/recent.json` path when `portable.flag` sits next to `exe_path`.
 pub fn portable_recent_file_for_exe(exe_path: &Path) -> Option<PathBuf> {
@@ -129,10 +190,7 @@ mod tests {
 
     #[test]
     fn portable_mode_uses_data_dir_beside_exe_when_flag_present() {
-        let base = std::env::temp_dir().join(format!(
-            "demen-portable-test-{}",
-            std::process::id()
-        ));
+        let base = std::env::temp_dir().join(format!("demen-portable-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
         let exe = base.join("demen.exe");
@@ -165,7 +223,12 @@ mod tests {
         );
         assert_eq!(
             config_recent_file(None, Some(OsStr::new("")), Some(home), false),
-            Some(PathBuf::from(home).join(".config").join("demen").join("recent.json"))
+            Some(
+                PathBuf::from(home)
+                    .join(".config")
+                    .join("demen")
+                    .join("recent.json")
+            )
         );
 
         let mac_home = OsStr::new("/Users/alice");

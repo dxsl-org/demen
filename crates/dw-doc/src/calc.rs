@@ -91,11 +91,19 @@ pub struct Diagnostic {
     pub span: Option<Span>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CitationEntry {
+    pub key: String,
+    pub number: usize,
+    pub text: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct EvaluatedDocument {
     pub sheets: BTreeMap<String, EvaluatedSheet>,
     pub exprs: Vec<EvaluatedExpr>,
     pub refs: BTreeMap<(RefKind, String), RefTarget>,
+    pub citations: Vec<CitationEntry>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -104,9 +112,7 @@ impl EvaluatedDocument {
     pub fn sheet(&self, id: &str) -> Option<&EvaluatedSheet> {
         self.sheets.get(id).or_else(|| {
             let norm = normalize_id(id);
-            self.sheets
-                .values()
-                .find(|s| normalize_id(&s.id) == norm)
+            self.sheets.values().find(|s| normalize_id(&s.id) == norm)
         })
     }
 
@@ -116,19 +122,55 @@ impl EvaluatedDocument {
             .get(&(kind, id.to_owned()))
             .or_else(|| self.refs.get(&(kind, normalize_id(id).to_owned())))
     }
+
+    /// Looks up a bibliography entry by citation key (with optional leading `@`).
+    pub fn resolve_citation(&self, key: &str) -> Option<&CitationEntry> {
+        let clean = key.trim().trim_start_matches('@');
+        self.citations.iter().find(|c| c.key == clean)
+    }
+
+    /// Formats an inline citation `[@key]` (or multi-key `[@a; @b]`) as `[1]` / `[1, 2]` when
+    /// bibliography entries are defined, or preserves `[@key]` when no bibliography is declared.
+    pub fn format_citation(&self, raw_key: &str) -> String {
+        if self.citations.is_empty() {
+            return format!("[@{raw_key}]");
+        }
+        let mut parts = Vec::new();
+        for sub in split_citation_keys(raw_key) {
+            if let Some(entry) = self.resolve_citation(sub) {
+                parts.push(entry.number.to_string());
+            } else {
+                parts.push(format!("?{sub}"));
+            }
+        }
+        if parts.is_empty() {
+            format!("[@{raw_key}]")
+        } else {
+            format!("[{}]", parts.join(", "))
+        }
+    }
 }
 
-/// Evaluates all sheets, formulas, inline expressions, and cross-references in a [`DemenDocument`].
+fn split_citation_keys(raw: &str) -> Vec<&str> {
+    raw.split([';', ','])
+        .map(|s| s.trim().trim_start_matches('@').trim())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// Evaluates all sheets, formulas, inline expressions, cross-references, and citations in a [`DemenDocument`].
 pub fn evaluate(doc: &DemenDocument) -> EvaluatedDocument {
     let mut engine = Engine::new(doc);
     engine.collect_and_index(&doc.blocks);
     engine.evaluate_all_sheets();
     engine.evaluate_inlines(&doc.blocks);
+    let citations = engine.finalize_citations();
 
     EvaluatedDocument {
         sheets: engine.evaluated_sheets,
         exprs: engine.evaluated_exprs,
         refs: engine.refs,
+        citations,
         diagnostics: engine.diagnostics,
     }
 }
@@ -145,6 +187,10 @@ struct Engine<'a> {
     evaluated_sheets: BTreeMap<String, EvaluatedSheet>,
     evaluated_exprs: Vec<EvaluatedExpr>,
     refs: BTreeMap<(RefKind, String), RefTarget>,
+    defined_citations: Vec<(String, String)>,
+    defined_citation_keys: HashSet<String>,
+    cited_order: Vec<String>,
+    cited_seen: HashSet<String>,
     diagnostics: Vec<Diagnostic>,
     tbl_counter: usize,
     fig_counter: usize,
@@ -154,6 +200,13 @@ struct Engine<'a> {
 
 impl<'a> Engine<'a> {
     fn new(doc: &'a DemenDocument) -> Self {
+        let mut defined_citations = Vec::new();
+        let mut defined_citation_keys = HashSet::new();
+        for (k, v) in &doc.frontmatter.references {
+            if defined_citation_keys.insert(k.clone()) {
+                defined_citations.push((k.clone(), v.clone()));
+            }
+        }
         Self {
             doc,
             sheet_order: Vec::new(),
@@ -164,12 +217,53 @@ impl<'a> Engine<'a> {
             evaluated_sheets: BTreeMap::new(),
             evaluated_exprs: Vec::new(),
             refs: BTreeMap::new(),
+            defined_citations,
+            defined_citation_keys,
+            cited_order: Vec::new(),
+            cited_seen: HashSet::new(),
             diagnostics: Vec::new(),
             tbl_counter: 0,
             fig_counter: 0,
             eq_counter: 0,
             sec_counter: 0,
         }
+    }
+
+    fn finalize_citations(&self) -> Vec<CitationEntry> {
+        if self.defined_citations.is_empty() {
+            return Vec::new();
+        }
+        let lookup: HashMap<&str, &str> = self
+            .defined_citations
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        let mut entries = Vec::with_capacity(self.defined_citations.len());
+        let mut emitted: HashSet<&str> = HashSet::new();
+
+        for key in &self.cited_order {
+            if let Some(&text) = lookup.get(key.as_str())
+                && emitted.insert(key.as_str())
+            {
+                let number = entries.len() + 1;
+                entries.push(CitationEntry {
+                    key: key.clone(),
+                    number,
+                    text: text.to_owned(),
+                });
+            }
+        }
+        for (key, text) in &self.defined_citations {
+            if emitted.insert(key.as_str()) {
+                let number = entries.len() + 1;
+                entries.push(CitationEntry {
+                    key: key.clone(),
+                    number,
+                    text: text.clone(),
+                });
+            }
+        }
+        entries
     }
 
     fn register_ref(
@@ -269,20 +363,11 @@ impl<'a> Engine<'a> {
                     );
                 }
                 Block::MathDisplay {
-                    id: Some(id),
-                    span,
-                    ..
+                    id: Some(id), span, ..
                 } => {
                     self.eq_counter += 1;
                     let label = format!("Phương trình ({})", self.eq_counter);
-                    self.register_ref(
-                        RefKind::Equation,
-                        id,
-                        self.eq_counter,
-                        label,
-                        None,
-                        *span,
-                    );
+                    self.register_ref(RefKind::Equation, id, self.eq_counter, label, None, *span);
                 }
                 Block::Heading {
                     id: Some(id),
@@ -302,6 +387,26 @@ impl<'a> Engine<'a> {
                 }
                 Block::Slide(slide) => {
                     self.collect_and_index(&slide.blocks);
+                }
+                Block::References(ref_block) => {
+                    self.sec_counter += 1;
+                    let label = ref_block
+                        .title
+                        .clone()
+                        .unwrap_or_else(|| "Tài liệu tham khảo".to_owned());
+                    self.register_ref(
+                        RefKind::Section,
+                        &ref_block.id,
+                        self.sec_counter,
+                        label.clone(),
+                        Some(label),
+                        ref_block.span,
+                    );
+                    for (k, v) in &ref_block.entries {
+                        if self.defined_citation_keys.insert(k.clone()) {
+                            self.defined_citations.push((k.clone(), v.clone()));
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -437,6 +542,21 @@ impl<'a> Engine<'a> {
                         });
                     }
                 }
+                Inline::Citation { key, span } if !self.defined_citations.is_empty() => {
+                    for sub in split_citation_keys(key) {
+                        if self.defined_citation_keys.contains(sub) {
+                            if self.cited_seen.insert(sub.to_owned()) {
+                                self.cited_order.push(sub.to_owned());
+                            }
+                        } else {
+                            self.diagnostics.push(Diagnostic {
+                                kind: DiagnosticKind::BrokenReference,
+                                message: format!("unresolved citation `[@{sub}]`"),
+                                span: Some(*span),
+                            });
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -510,9 +630,9 @@ impl<'a> Engine<'a> {
     fn eval_ast_scalar(&mut self, node: &ExprNode, default_sheet: Option<&str>) -> CellVal {
         match self.eval_ast_val(node, default_sheet) {
             EvalVal::Scalar(v) => v,
-            EvalVal::Range(_) => {
-                CellVal::Error(CalcError::Value("unexpected range in scalar context".into()))
-            }
+            EvalVal::Range(_) => CellVal::Error(CalcError::Value(
+                "unexpected range in scalar context".into(),
+            )),
         }
     }
 
@@ -527,11 +647,7 @@ impl<'a> Engine<'a> {
                 Some(ParamValue::Text(s)) => EvalVal::Scalar(CellVal::Text(s.clone())),
                 None => EvalVal::Scalar(CellVal::Error(CalcError::Name(format!("params.{name}")))),
             },
-            ExprNode::CellRef {
-                sheet,
-                row,
-                col,
-            } => {
+            ExprNode::CellRef { sheet, row, col } => {
                 let target_sheet = match sheet {
                     Some(s) => match self.resolve_sheet_key(s) {
                         Some(k) => k,
@@ -790,7 +906,9 @@ impl<'a> Engine<'a> {
             "SUMIF" | "COUNTIF" => self.eval_conditional_agg(&upper, args, default_sheet),
             "NPV" => {
                 if args.len() < 2 {
-                    return CellVal::Error(CalcError::Value("NPV expects rate and cashflows".into()));
+                    return CellVal::Error(CalcError::Value(
+                        "NPV expects rate and cashflows".into(),
+                    ));
                 }
                 let rate = match to_number(&self.eval_ast_scalar(&args[0], default_sheet)) {
                     Ok(r) => r,
@@ -1621,9 +1739,7 @@ impl ExprParser<'_> {
                 }
                 Err(CalcError::Name(ident))
             }
-            other => Err(CalcError::Syntax(format!(
-                "unexpected token `{other:?}`"
-            ))),
+            other => Err(CalcError::Syntax(format!("unexpected token `{other:?}`"))),
         }
     }
 

@@ -55,6 +55,8 @@ Copy-Item -Path $exePath -Destination (Join-Path $stageDir "demen.exe")
 Set-Content -Path (Join-Path $stageDir "portable.flag") -Value "portable`n" -NoNewline -Encoding UTF8
 Copy-Item -Path (Join-Path $PSScriptRoot "README-portable.txt") -Destination (Join-Path $stageDir "README.txt")
 Copy-Item -Path (Join-Path $PSScriptRoot "mau-bao-cao.demen") -Destination (Join-Path $stageDir "mau-bao-cao.demen")
+Copy-Item -Path (Join-Path $repoRoot "LICENSE-MIT") -Destination (Join-Path $stageDir "LICENSE-MIT")
+Copy-Item -Path (Join-Path $repoRoot "THIRD_PARTY_NOTICES.md") -Destination (Join-Path $stageDir "THIRD_PARTY_NOTICES.md")
 
 Write-Host "Creating portable archive: $zipPath"
 Compress-Archive -Path $stageDir -DestinationPath $zipPath -CompressionLevel Optimal -Force

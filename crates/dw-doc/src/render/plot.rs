@@ -55,11 +55,7 @@ pub fn render_plot(plot: &PlotBlock, theme: &RenderTheme) -> Result<RenderedVisu
         )));
     }
 
-    let (raw_y_min, raw_y_max) = match plot
-        .options
-        .get("yrange")
-        .and_then(|s| parse_pair(s))
-    {
+    let (raw_y_min, raw_y_max) = match plot.options.get("yrange").and_then(|s| parse_pair(s)) {
         Some((lo, hi)) if lo.is_finite() && hi.is_finite() && lo < hi => (lo, hi),
         _ => robust_y_bounds(&mut finite_ys),
     };

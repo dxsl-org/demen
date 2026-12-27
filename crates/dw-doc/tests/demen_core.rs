@@ -115,8 +115,16 @@ fn parses_and_evaluates_full_hybrid_demen_document() {
         })
         .collect();
     assert_eq!(math_inlines, vec!["r > 0"]);
-    assert!(inlines.iter().any(|i| matches!(i, Inline::Code(c) if c == "{{tbl:q3!C4}}")));
-    assert!(inlines.iter().any(|i| matches!(i, Inline::Citation { key, .. } if key == "src-01")));
+    assert!(
+        inlines
+            .iter()
+            .any(|i| matches!(i, Inline::Code(c) if c == "{{tbl:q3!C4}}"))
+    );
+    assert!(
+        inlines
+            .iter()
+            .any(|i| matches!(i, Inline::Citation { key, .. } if key == "src-01"))
+    );
 
     // Check math:typst block and heading slide marker
     assert!(doc.blocks.iter().any(|b| matches!(
@@ -139,7 +147,10 @@ fn parses_and_evaluates_full_hybrid_demen_document() {
         .expect("slide present");
     assert_eq!(slide.id, "slide:summary");
     assert_eq!(slide.layout, "split");
-    assert_eq!(slide.notes.as_deref(), Some("Nhấn mạnh tăng trưởng mảng Bán lẻ."));
+    assert_eq!(
+        slide.notes.as_deref(),
+        Some("Nhấn mạnh tăng trưởng mảng Bán lẻ.")
+    );
 
     // Evaluate out-of-order sheets, formulas, inline exprs, and refs
     let eval = evaluate(&doc);
@@ -176,7 +187,9 @@ fn parses_and_evaluates_full_hybrid_demen_document() {
     assert_eq!(r_tbl.number, 2);
     assert_eq!(r_tbl.label, "Bảng 2");
 
-    let r_fig = eval.resolve_ref(RefKind::Figure, "chart-q3").expect("fig ref");
+    let r_fig = eval
+        .resolve_ref(RefKind::Figure, "chart-q3")
+        .expect("fig ref");
     assert_eq!(r_fig.number, 1);
     assert_eq!(r_fig.label, "Hình 1");
 
@@ -231,7 +244,10 @@ params:
     // COUNTIF(>0) = 2
     assert_eq!(fn_sheet.rows[3][2].value, CellVal::Number(2.0));
     // Explicit =1/0 => #DIV/0!
-    assert_eq!(fn_sheet.rows[3][4].value, CellVal::Error(CalcError::DivZero));
+    assert_eq!(
+        fn_sheet.rows[3][4].value,
+        CellVal::Error(CalcError::DivZero)
+    );
 
     // Financial functions
     let fin = eval.sheet("fin").expect("fin sheet");
@@ -245,7 +261,8 @@ params:
         panic!("expected IRR number, got {:?}", fin.rows[1][1].value);
     };
     // Verify NPV at computed IRR is ~0
-    let check_npv = -1000.0 + 400.0 / (1.0 + irr) + 500.0 / (1.0 + irr).powi(2) + 600.0 / (1.0 + irr).powi(3);
+    let check_npv =
+        -1000.0 + 400.0 / (1.0 + irr) + 500.0 / (1.0 + irr).powi(2) + 600.0 / (1.0 + irr).powi(3);
     assert!(check_npv.abs() < 1e-6);
 
     let CellVal::Number(pmt) = fin.rows[2][1].value else {
@@ -258,7 +275,10 @@ params:
     let cyc = eval.sheet("cyc").expect("cyc sheet");
     assert_eq!(cyc.rows[0][0].value, CellVal::Error(CalcError::Cycle));
     assert_eq!(cyc.rows[0][1].value, CellVal::Error(CalcError::Cycle));
-    assert!(matches!(cyc.rows[1][0].value, CellVal::Error(CalcError::Ref(_))));
+    assert!(matches!(
+        cyc.rows[1][0].value,
+        CellVal::Error(CalcError::Ref(_))
+    ));
     assert!(
         eval.diagnostics
             .iter()
@@ -311,7 +331,9 @@ fn surgical_edit_sheet_cell_preserves_surrounding_bytes_and_recalculates() {
 
     // Edit row 2 ("Bán lẻ"), col 2 ("Thực tế": 1200 -> 1800)
     let after = edit_sheet_cell(before, "q3", 2, 2, "1800").expect("edit cell");
-    assert!(after.starts_with("# Tiêu đề giữ nguyên\r\n\r\nTổng hiện tại: **{{tbl:q3!C4 | vnd}}**.\r\n\r\n"));
+    assert!(after.starts_with(
+        "# Tiêu đề giữ nguyên\r\n\r\nTổng hiện tại: **{{tbl:q3!C4 | vnd}}**.\r\n\r\n"
+    ));
     assert!(after.ends_with("```\r\n\r\nĐoạn cuối không thay đổi.\r\n"));
     assert!(after.contains("| Bán lẻ | 1000 | 1800 |"));
 
@@ -374,7 +396,10 @@ fn dual_mode_storage_round_trips_and_rejects_zip_slip() {
     let (disk_container, disk_eval) = open_and_evaluate(&file_path).expect("open_and_evaluate");
     assert_eq!(disk_container.mode, StorageMode::CompressedZip);
     assert_eq!(
-        disk_container.assets.get("assets/logo.png").map(Vec::as_slice),
+        disk_container
+            .assets
+            .get("assets/logo.png")
+            .map(Vec::as_slice),
         Some([0x89, b'P', b'N', b'G'].as_slice())
     );
     assert!(disk_eval.diagnostics.is_empty());
@@ -384,7 +409,10 @@ fn dual_mode_storage_round_trips_and_rejects_zip_slip() {
     let always_mode = save_file(&always_path, &small, StoragePolicy::AlwaysCompressed)
         .expect("always compressed");
     assert_eq!(always_mode, StorageMode::CompressedZip);
-    assert_eq!(open_file(&always_path).expect("reopen").source, small.source);
+    assert_eq!(
+        open_file(&always_path).expect("reopen").source,
+        small.source
+    );
 
     // 4. Zip-slip entry path traversal must be rejected
     let mut malicious_buf = Vec::new();
@@ -445,14 +473,17 @@ title: "Bản nháp"
     assert_eq!(eval2.sheet("bang").expect("sheet").rows.len(), 2);
 
     // 3. Insert block, move block, replace block, delete block
-    let inserted =
-        insert_block_after(&after_del_row, Some(1), "## Kết luận\n\nNội dung mới.").expect("insert");
+    let inserted = insert_block_after(&after_del_row, Some(1), "## Kết luận\n\nNội dung mới.")
+        .expect("insert");
     let doc_ins = parse(&inserted).expect("parse inserted");
     assert!(doc_ins.blocks.len() >= 4);
 
     let moved = move_block(&inserted, 2, -1).expect("move block up");
     let doc_moved = parse(&moved).expect("parse moved");
-    assert!(matches!(doc_moved.blocks[1], Block::Heading { level: 2, .. }));
+    assert!(matches!(
+        doc_moved.blocks[1],
+        Block::Heading { level: 2, .. }
+    ));
 
     let replaced = replace_block_source(&moved, 1, "## Tóm tắt cập nhật").expect("replace");
     assert!(replaced.contains("## Tóm tắt cập nhật"));
@@ -464,7 +495,10 @@ title: "Bản nháp"
     let formatted = set_sheet_column_format(&after_del_row, "bang", 1, Some("vnd"))
         .expect("format col B as vnd");
     let eval_vnd = parse_and_evaluate(&formatted).expect("eval vnd");
-    assert_eq!(eval_vnd.sheet("bang").expect("sheet").rows[0][1].formatted, "100 ₫");
+    assert_eq!(
+        eval_vnd.sheet("bang").expect("sheet").rows[0][1].formatted,
+        "100 ₫"
+    );
 
     let cleared = set_sheet_column_format(&formatted, "bang", 1, None).expect("clear format");
     assert!(!cleared.contains("format=\""));
@@ -483,4 +517,72 @@ title: "Bản nháp"
     assert_eq!(p2, "assets/Bi-u-Q3-2.png");
     assert_eq!(mime_for_asset_path(&p1), "image/png");
     assert!(!encode_base64(b"demen").is_empty());
+}
+
+#[test]
+fn citations_and_bibliography_number_resolve_diagnose_and_export() {
+    use dw_doc::{DemenExportFormat, RenderTheme, export_document, resolve_inline_text};
+
+    let doc_src = r#"---
+demen: 1
+title: "Báo cáo Trích dẫn"
+references:
+  fm-01: "Lê Văn C (2024). Tài liệu chuẩn frontmatter."
+---
+
+# Mở đầu
+
+Theo nghiên cứu gần đây [@src-02] và phân tích tổng hợp [@src-01; @fm-01], mô hình hoạt động ổn định.
+
+```references {#sec:refs title="Danh mục Tham khảo"}
+src-01: Nguyễn Văn A (2026). Định dạng tài liệu sống .demen.
+src-02: Trần Thị B (2025). Kiến trúc DAG ngoại tuyến.
+```
+"#;
+
+    let doc = parse(doc_src).expect("parse citation doc");
+    let eval = evaluate(&doc);
+    assert!(
+        eval.diagnostics.is_empty(),
+        "unexpected diagnostics: {:?}",
+        eval.diagnostics
+    );
+    // First-cited order: src-02 -> [1], src-01 -> [2], fm-01 -> [3]
+    assert_eq!(eval.citations.len(), 3);
+    assert_eq!(eval.resolve_citation("src-02").unwrap().number, 1);
+    assert_eq!(eval.resolve_citation("src-01").unwrap().number, 2);
+    assert_eq!(eval.resolve_citation("fm-01").unwrap().number, 3);
+    assert_eq!(eval.format_citation("src-01; @fm-01"), "[2, 3]");
+
+    if let Block::Paragraph { inlines, .. } = &doc.blocks[1] {
+        let resolved = resolve_inline_text(inlines, &eval);
+        assert!(resolved.contains("[1]"), "resolved={resolved}");
+        assert!(resolved.contains("[2, 3]"), "resolved={resolved}");
+    } else {
+        panic!("expected paragraph");
+    }
+
+    // Export HTML, PDF, DOCX include numbered bibliography
+    let theme = RenderTheme::light();
+    let html = String::from_utf8(
+        export_document(&doc, &eval, DemenExportFormat::HtmlDoc, &theme).expect("html"),
+    )
+    .unwrap();
+    assert!(html.contains("Danh mục Tham khảo"));
+    assert!(html.contains("[1] Trần Thị B (2025)"));
+    assert!(html.contains("[2, 3]"));
+
+    let pdf = export_document(&doc, &eval, DemenExportFormat::PdfDoc, &theme).expect("pdf");
+    assert!(pdf.starts_with(b"%PDF-"));
+
+    let docx = export_document(&doc, &eval, DemenExportFormat::Docx, &theme).expect("docx");
+    assert!(docx.starts_with(b"PK\x03\x04"));
+
+    // Unresolved citation emits BrokenReference diagnostic when bibliography is declared
+    let broken_src =
+        "---\ndemen: 1\nreferences:\n  ok-1: \"Nguồn hợp lệ\"\n---\n\nXem [@missing-99].\n";
+    let broken_eval = parse_and_evaluate(broken_src).expect("parse broken");
+    assert!(broken_eval.diagnostics.iter().any(|d| {
+        d.kind == DiagnosticKind::BrokenReference && d.message.contains("missing-99")
+    }));
 }

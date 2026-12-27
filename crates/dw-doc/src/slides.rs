@@ -43,7 +43,9 @@ pub fn resolve_inline_text(inlines: &[Inline], eval: &EvaluatedDocument) -> Stri
                 }
             }
             Inline::MathInline { body, .. } => {
-                out.push_str(body.trim());
+                out.push_str(&crate::interop::prose::format_inline_math_unicode(
+                    body.trim(),
+                ));
             }
             Inline::CrossRef { kind, id, .. } => {
                 if let Some(target) = eval.resolve_ref(*kind, id) {
@@ -54,9 +56,7 @@ pub fn resolve_inline_text(inlines: &[Inline], eval: &EvaluatedDocument) -> Stri
                 }
             }
             Inline::Citation { key, .. } => {
-                out.push_str("[@");
-                out.push_str(key);
-                out.push(']');
+                out.push_str(&eval.format_citation(key));
             }
         }
     }
@@ -107,7 +107,9 @@ pub fn project_slides(doc: &DemenDocument, eval: &EvaluatedDocument) -> Vec<Proj
                 while i < blocks.len() {
                     match &blocks[i] {
                         Block::Slide(_) => break,
-                        Block::Heading { level: next_lvl, .. } if *next_lvl <= base_level => break,
+                        Block::Heading {
+                            level: next_lvl, ..
+                        } if *next_lvl <= base_level => break,
                         other => {
                             body.push(other.clone());
                             i += 1;
@@ -325,7 +327,7 @@ fn partition_blocks(blocks: &[Block]) -> (Vec<&Block>, Vec<&Block>) {
             | Block::MathDisplay { .. } => {
                 visual.push(b);
             }
-            Block::Slide(_) | Block::ThematicBreak { .. } => {}
+            Block::Slide(_) | Block::References(_) | Block::ThematicBreak { .. } => {}
         }
     }
     (text, visual)
@@ -381,7 +383,10 @@ fn draw_text_column(
                         (false, trimmed)
                     };
                     let clean = strip_inline_md(content);
-                    let wrapped = wrap_lines(&clean, wrap_chars.saturating_sub(if is_bullet { 3 } else { 0 }));
+                    let wrapped = wrap_lines(
+                        &clean,
+                        wrap_chars.saturating_sub(if is_bullet { 3 } else { 0 }),
+                    );
                     for (li, line) in wrapped.iter().enumerate() {
                         if y > max_y {
                             break;
@@ -611,8 +616,17 @@ fn draw_sheet_table_svg(
     }
     cy += row_h;
 
-    for (ri, row) in eval_sheet.rows.iter().take(max_rows.saturating_sub(1)).enumerate() {
-        let bg = if ri.is_multiple_of(2) { &theme.bg } else { &theme.surface };
+    for (ri, row) in eval_sheet
+        .rows
+        .iter()
+        .take(max_rows.saturating_sub(1))
+        .enumerate()
+    {
+        let bg = if ri.is_multiple_of(2) {
+            &theme.bg
+        } else {
+            &theme.surface
+        };
         let _ = writeln!(
             svg,
             "  <rect x=\"{x:.1}\" y=\"{cy:.1}\" width=\"{w:.1}\" height=\"{row_h:.1}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"0.6\"/>",
@@ -647,11 +661,17 @@ fn embed_nested_svg(
     h: f64,
     id_prefix: &str,
 ) {
-    let Some(open_start) = vis.svg.find("<svg") else { return };
-    let Some(open_end_rel) = vis.svg[open_start..].find('>') else { return };
+    let Some(open_start) = vis.svg.find("<svg") else {
+        return;
+    };
+    let Some(open_end_rel) = vis.svg[open_start..].find('>') else {
+        return;
+    };
     let open_tag = &vis.svg[open_start..open_start + open_end_rel + 1];
     let after_open = &vis.svg[open_start + open_end_rel + 1..];
-    let Some(close_pos) = after_open.rfind("</svg>") else { return };
+    let Some(close_pos) = after_open.rfind("</svg>") else {
+        return;
+    };
     let body = &after_open[..close_pos];
     let vb = extract_viewbox(open_tag)
         .unwrap_or_else(|| format!("0 0 {} {}", vis.width.max(1.0), vis.height.max(1.0)));

@@ -18,16 +18,16 @@ use std::path::Path;
 
 pub use ast::{
     Block, ChartBlock, DemenDocument, DiagramBlock, Frontmatter, Inline, MathSyntax, ParamValue,
-    PlotBlock, RefKind, SheetBlock, SheetCell, SlideBlock, Span,
+    PlotBlock, RefKind, ReferencesBlock, SheetBlock, SheetCell, SlideBlock, Span,
 };
 pub use calc::{
-    CalcError, CellVal, Diagnostic, DiagnosticKind, EvaluatedDocument, EvaluatedExpr,
-    EvaluatedSheet, RefTarget, evaluate,
+    CalcError, CellVal, CitationEntry, Diagnostic, DiagnosticKind, EvaluatedDocument,
+    EvaluatedExpr, EvaluatedSheet, RefTarget, evaluate,
 };
 pub use edit::{
     add_sheet_column, add_sheet_row, delete_block, delete_sheet_column, delete_sheet_row,
-    edit_sheet_cell, insert_block_after, move_block, replace_block_source, set_sheet_column_format,
-    update_frontmatter_title,
+    edit_sheet_cell, insert_block_after, insert_sheet_row_at, move_block, replace_block_source,
+    set_sheet_column_format, update_frontmatter_title,
 };
 pub use format::{FormatSpec, format_value};
 pub use interop::{
@@ -36,15 +36,18 @@ pub use interop::{
     export_document, export_document_to_path, export_document_to_path_with_assets,
     export_document_with_assets,
     import::{
-        import_csv_to_demen, import_docx_bytes_to_demen, import_file_to_demen,
+        import_csv_to_demen, import_docx_bytes_to_container, import_docx_bytes_to_demen,
+        import_file_to_container, import_file_to_demen, import_pptx_bytes_to_container,
         import_pptx_bytes_to_demen, import_xlsx_bytes_to_demen,
     },
+    prose::format_inline_math_unicode,
 };
 pub use parser::{normalize_id, parse};
 pub use render::{
-    RenderTheme, RenderedVisual, chart::render_chart, diagram::render_diagram,
-    encode_bgra_to_png, latex::latex_to_typst, math::render_math, plot::render_plot,
-    rasterize_svg_to_bgra, rasterize_svg_to_png, rasterize_svg_to_png_300dpi,
+    RenderTheme, RenderedVisual, chart::render_chart, diagram::render_diagram, encode_bgra_to_png,
+    encode_png_icns, encode_png_ico, latex::latex_to_typst, math::render_math,
+    normalize_asset_to_png, plot::render_plot, rasterize_svg_to_bgra, rasterize_svg_to_png,
+    rasterize_svg_to_png_300dpi,
 };
 pub use slides::{
     ProjectedSlide, project_slides, render_slide_svg, render_slide_svg_with_assets,
@@ -52,7 +55,8 @@ pub use slides::{
 };
 pub use storage::{
     DEFAULT_COMPRESS_THRESHOLD, DemenContainer, StorageMode, StoragePolicy, add_asset,
-    encode_base64, mime_for_asset_path, open_file, read_bytes, save_file, write_bytes,
+    encode_base64, mime_for_asset_path, open_file, prune_unused_assets, read_bytes, save_file,
+    write_bytes,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -69,7 +73,9 @@ pub enum DocError {
         row: usize,
         col: usize,
     },
-    #[error("binary assets require compressed container mode (cannot save with StoragePolicy::PlainText)")]
+    #[error(
+        "binary assets require compressed container mode (cannot save with StoragePolicy::PlainText)"
+    )]
     AssetsRequireContainer,
     #[error("invalid .demen container: {0}")]
     InvalidContainer(String),

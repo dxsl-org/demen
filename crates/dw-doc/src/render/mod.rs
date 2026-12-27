@@ -187,6 +187,89 @@ pub fn encode_bgra_to_png(width: u32, height: u32, bgra: &[u8]) -> Result<Vec<u8
         .map_err(|e| DocError::Render(format!("png encode: {e}")))
 }
 
+/// Normalizes an embedded image asset (`PNG`, `JPEG`, `WebP`, `GIF`, or `SVG`) into
+/// deterministic PNG bytes plus its pixel `(width, height)` for Office & PDF exporters.
+pub fn normalize_asset_to_png(path: &str, bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), DocError> {
+    let lower = path.to_ascii_lowercase();
+    let trimmed_start = bytes
+        .iter()
+        .position(|b| !b.is_ascii_whitespace())
+        .map(|i| &bytes[i..])
+        .unwrap_or(bytes);
+    let is_svg = lower.ends_with(".svg")
+        || trimmed_start.starts_with(b"<svg")
+        || trimmed_start.starts_with(b"<?xml");
+
+    if is_svg {
+        let svg = std::str::from_utf8(bytes)
+            .map_err(|e| DocError::Render(format!("svg asset `{path}` invalid UTF-8: {e}")))?;
+        let (w, h, bgra) = rasterize_svg_to_bgra(svg, 2.0)?;
+        let png = encode_bgra_to_png(w, h, &bgra)?;
+        return Ok((png, w, h));
+    }
+
+    let img = image::load_from_memory(bytes)
+        .map_err(|e| DocError::Render(format!("image decode `{path}`: {e}")))?;
+    let rgba = img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    let raw = rgba.as_raw();
+    let mut bgra = Vec::with_capacity(raw.len());
+    for px in raw.as_chunks::<4>().0 {
+        bgra.push(px[2]);
+        bgra.push(px[1]);
+        bgra.push(px[0]);
+        bgra.push(px[3]);
+    }
+    let png = encode_bgra_to_png(w, h, &bgra)?;
+    Ok((png, w, h))
+}
+
+/// Packs PNG frames `(side_px, png_bytes)` into a multi-resolution Windows `.ico` container.
+pub fn encode_png_ico(frames: &[(u32, Vec<u8>)]) -> Vec<u8> {
+    let count = frames.len().min(u16::MAX as usize);
+    let header_len = 6 + 16 * count;
+    let total_payload: usize = frames.iter().take(count).map(|(_, b)| b.len()).sum();
+    let mut out = Vec::with_capacity(header_len + total_payload);
+
+    // ICONDIR: reserved(0), type(1=icon), count
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&(count as u16).to_le_bytes());
+
+    let mut offset = header_len as u32;
+    for (side, png) in frames.iter().take(count) {
+        let dim = if *side >= 256 { 0u8 } else { *side as u8 };
+        out.push(dim); // bWidth
+        out.push(dim); // bHeight
+        out.push(0); // bColorCount
+        out.push(0); // bReserved
+        out.extend_from_slice(&1u16.to_le_bytes()); // wPlanes
+        out.extend_from_slice(&32u16.to_le_bytes()); // wBitCount
+        out.extend_from_slice(&(png.len() as u32).to_le_bytes()); // dwBytesInRes
+        out.extend_from_slice(&offset.to_le_bytes()); // dwImageOffset
+        offset = offset.saturating_add(png.len() as u32);
+    }
+
+    for (_, png) in frames.iter().take(count) {
+        out.extend_from_slice(png);
+    }
+    out
+}
+
+/// Packs PNG chunks `(ostype, png_bytes)` into an Apple `.icns` container.
+pub fn encode_png_icns(frames: &[([u8; 4], Vec<u8>)]) -> Vec<u8> {
+    let total_len: usize = 8 + frames.iter().map(|(_, b)| 8 + b.len()).sum::<usize>();
+    let mut out = Vec::with_capacity(total_len);
+    out.extend_from_slice(b"icns");
+    out.extend_from_slice(&(total_len as u32).to_be_bytes());
+    for (ostype, png) in frames {
+        out.extend_from_slice(ostype);
+        out.extend_from_slice(&((8 + png.len()) as u32).to_be_bytes());
+        out.extend_from_slice(png);
+    }
+    out
+}
+
 /// Truncates a string cleanly on character boundaries with an ellipsis when exceeding `max_chars`.
 pub(crate) fn truncate_chars(s: &str, max_chars: usize) -> String {
     let chars: Vec<char> = s.chars().collect();

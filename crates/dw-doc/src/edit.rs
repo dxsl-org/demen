@@ -92,6 +92,86 @@ pub fn add_sheet_row(
     Ok(out)
 }
 
+/// Inserts a new data row at `row_1based` (`>= 2`) inside `sheet_id`.
+/// If `row_1based` is beyond the current last row, appends at the end before the closing fence.
+pub fn insert_sheet_row_at(
+    source: &str,
+    sheet_id: &str,
+    row_1based: usize,
+    initial_values: Option<&[&str]>,
+) -> Result<String, DocError> {
+    let doc = parse(source)?;
+    let target_norm = normalize_id(sheet_id);
+    let sheet = find_sheet(&doc.blocks, sheet_id, target_norm)
+        .ok_or_else(|| DocError::SheetNotFound(sheet_id.to_owned()))?;
+    if row_1based < 2 || row_1based > sheet.row_count() {
+        return add_sheet_row(source, sheet_id, initial_values);
+    }
+
+    let col_count = sheet.col_count().max(1);
+    let block_slice = &source[sheet.span.start..sheet.span.end];
+    let nl = detect_line_ending(block_slice);
+
+    let mut cells = Vec::with_capacity(col_count);
+    for c in 0..col_count {
+        let raw = initial_values
+            .and_then(|vals| vals.get(c).copied())
+            .unwrap_or("")
+            .trim();
+        let escaped = escape_unescaped_pipes(raw);
+        if escaped.is_empty() {
+            cells.push(" ".to_owned());
+        } else {
+            cells.push(format!(" {escaped} "));
+        }
+    }
+    let new_row = format!("|{}|", cells.join("|"));
+
+    let target_data_idx = row_1based - 2;
+    let lines: Vec<&str> = block_slice.split('\n').collect();
+    let last_idx = lines.len().saturating_sub(1);
+    let mut pipe_row_idx = 0usize;
+    let mut data_row_idx = 0usize;
+    let mut out_lines: Vec<String> = Vec::with_capacity(lines.len() + 1);
+    let mut inserted = false;
+
+    for (idx, raw_line) in lines.iter().enumerate() {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        let trimmed = line.trim();
+        let is_fence = idx == 0
+            || (idx == last_idx && (trimmed.starts_with("```") || trimmed.starts_with("~~~")));
+
+        if !is_fence && trimmed.starts_with('|') {
+            if pipe_row_idx == 0 || (pipe_row_idx == 1 && is_sep_line(trimmed)) {
+                pipe_row_idx += 1;
+            } else {
+                if !inserted && data_row_idx == target_data_idx {
+                    if nl == "\r\n" {
+                        out_lines.push(format!("{new_row}\r"));
+                    } else {
+                        out_lines.push(new_row.clone());
+                    }
+                    inserted = true;
+                }
+                data_row_idx += 1;
+                pipe_row_idx += 1;
+            }
+        }
+        out_lines.push((*raw_line).to_owned());
+    }
+
+    if !inserted {
+        return add_sheet_row(source, sheet_id, initial_values);
+    }
+
+    let updated_block = out_lines.join("\n");
+    let mut out = String::with_capacity(source.len() + new_row.len() + 2);
+    out.push_str(&source[..sheet.span.start]);
+    out.push_str(&updated_block);
+    out.push_str(&source[sheet.span.end..]);
+    Ok(out)
+}
+
 /// Appends a new column titled `header_name` to `sheet_id` inside its byte span,
 /// preserving surrounding document bytes verbatim.
 pub fn add_sheet_column(
@@ -366,7 +446,8 @@ fn rewrite_fence_format_attr(
         Some(format!("format=\"{joined}\""))
     };
 
-    if trimmed.ends_with('}') && !trimmed.ends_with("}}")
+    if trimmed.ends_with('}')
+        && !trimmed.ends_with("}}")
         && let Some(open) = find_attr_brace_start(trimmed)
     {
         let prefix = trimmed[..open].trim_end();
@@ -627,7 +708,10 @@ pub fn update_frontmatter_title(source: &str, new_title: &str) -> String {
                 });
                 replaced = true;
             }
-            if idx > 0 && idx < last_non_empty && line.trim_start().starts_with("title:") && !replaced
+            if idx > 0
+                && idx < last_non_empty
+                && line.trim_start().starts_with("title:")
+                && !replaced
             {
                 replaced = true;
                 out_lines.push(if had_cr {
@@ -644,14 +728,13 @@ pub fn update_frontmatter_title(source: &str, new_title: &str) -> String {
         return res;
     }
 
-    format!("---{nl}demen: 1{nl}{title_line}{nl}storage: auto{nl}---{nl}{nl}{}", source.trim_start_matches('\u{FEFF}'))
+    format!(
+        "---{nl}demen: 1{nl}{title_line}{nl}storage: auto{nl}---{nl}{nl}{}",
+        source.trim_start_matches('\u{FEFF}')
+    )
 }
 
-fn find_sheet<'a>(
-    blocks: &'a [Block],
-    exact_id: &str,
-    norm_id: &str,
-) -> Option<&'a SheetBlock> {
+fn find_sheet<'a>(blocks: &'a [Block], exact_id: &str, norm_id: &str) -> Option<&'a SheetBlock> {
     for block in blocks {
         match block {
             Block::Sheet(sheet) => {
@@ -689,7 +772,10 @@ fn is_sep_line(trimmed: &str) -> bool {
         if cell.is_empty() {
             continue;
         }
-        if !cell.chars().all(|c| c == '-' || c == ':' || c.is_whitespace()) || !cell.contains('-')
+        if !cell
+            .chars()
+            .all(|c| c == '-' || c == ':' || c.is_whitespace())
+            || !cell.contains('-')
         {
             return false;
         }
