@@ -1,6 +1,6 @@
 # Demen
 
-Ứng dụng văn phòng **100% offline, thuần Rust + [Lipos](vendor/lipos)** xây dựng xoay quanh định dạng tài liệu sống **`.demen`** — hợp nhất **văn bản có định dạng**, **bảng tính công thức Excel**, **toán học LaTeX/Typst**, **biểu đồ**, **đồ thị hàm số**, **sơ đồ**, **trích dẫn & tài liệu tham khảo** và **slide trình chiếu 16:9** trong cùng một tệp duy nhất.
+Ứng dụng văn phòng **100% offline, thuần Rust + [Lipos](https://github.com/dxsl-org/lipos)** xây dựng xoay quanh định dạng tài liệu sống **`.demen`** — hợp nhất **văn bản có định dạng**, **bảng tính công thức Excel**, **toán học LaTeX/Typst**, **biểu đồ**, **đồ thị hàm số**, **sơ đồ**, **trích dẫn & tài liệu tham khảo** và **slide trình chiếu 16:9** trong cùng một tệp duy nhất.
 
 ## Tính năng chính
 
@@ -10,7 +10,7 @@
   - **Toán học, Trực quan vector & Trích dẫn (`[@key]`)**: render trực tiếp LaTeX / Typst (`math`), biểu đồ (`chart`), đồ thị hàm số (`plot`), sơ đồ luồng/sequence/timeline (`diagram`) ra SVG sắc nét và PNG 300 DPI với bộ đệm render HiDPI 2.0x; hỗ trợ danh mục `references` tự động đánh số `[1]`, `[2]` đồng bộ trên UI và mọi định dạng xuất.
   - **Trình chiếu 16:9 (`:::slide`, `{.slide}`)**: chuyển đổi tức thời giữa **Tài liệu**, **Chia đôi**, **Mã nguồn** và **Trình chiếu 16:9 toàn màn hình** (`F5` / `F11`, điều hướng bàn phím) kèm ghi chú diễn giả.
   - **Chèn ảnh trực tiếp vào gói `.demen` ZIP**: hỗ trợ PNG, JPEG, WebP, SVG qua nút `+ Ảnh…` (`Ctrl+Shift+P`), kéo-thả hoặc dán từ clipboard; hỗ trợ hoàn tác/làm lại có nhận thức ảnh, tự dọn ảnh mồ côi khi lưu và nhúng ảnh đồng bộ khi xuất PDF/HTML/DOCX/PPTX.
-  - **Giao diện Lipos 0.5.0 (`CELLOS` & `PAPER`)**: bảng lệnh nhanh **Command Palette** (`Ctrl+K` / `Cmd+K`), sửa khối trực tiếp tại chỗ kèm thanh định dạng nhanh, menu chuột phải (`ContextMenuArea`), mục lục cuộn thẳng tới khối, tìm & thay thế có bước nhảy kết quả, toast nổi tự tắt, cảnh báo chưa lưu khi đóng thẻ/thoát và lưu tùy chọn giao diện (`settings.json`).
+  - **Giao diện Lipos 0.5.2 (`CELLOS` & `PAPER`)**: bảng lệnh nhanh **Command Palette** (`Ctrl+K` / `Cmd+K`), sửa khối trực tiếp tại chỗ kèm thanh định dạng nhanh, menu chuột phải (`ContextMenuArea`), mục lục cuộn thẳng tới khối, tìm & thay thế có bước nhảy kết quả, toast nổi tự tắt, cảnh báo chưa lưu khi đóng thẻ/thoát và lưu tùy chọn giao diện (`settings.json`).
 - **Lưu trữ kép trên cùng đuôi `.demen`**:
   - **Mặc định (Tự động)**: tệp văn bản UTF-8 thuần (thân thiện Git/diff), tự động chuyển sang container ZIP nén chuẩn OCF khi dung lượng ≥ 512 KB hoặc có tài nguyên nhị phân; có thể chọn **Luôn lưu UTF-8 thuần** hoặc **Luôn nén ZIP**.
 - **Tương thích ngược với Office**:
@@ -21,7 +21,7 @@
 ## Cấu trúc mã nguồn
 
 - `crates/dw-doc` — lõi định dạng `.demen`: đặc tả AST giữ byte span, parser Markdown+, DAG calculator, trích dẫn & danh mục tham khảo, renderer SVG/PNG (Typst + resvg), projector slide 16:9, lưu trữ kép Plain/ZIP và interop Office.
-- `crates/dw-ui` — ứng dụng desktop thuần Lipos 0.5.0 (multi-tab, bảo vệ chưa lưu, Undo/Redo theo tài nguyên, Command Palette, sửa khối tại chỗ, lưới bảng tính + `fx`, mục lục cuộn khối, slide projector, biểu tượng Win32/macOS/Linux).
+- `crates/dw-ui` — ứng dụng desktop thuần Lipos 0.5.2 (multi-tab, bảo vệ chưa lưu, Undo/Redo theo tài nguyên, Command Palette, sửa khối tại chỗ, lưới bảng tính + `fx`, mục lục cuộn khối, slide projector, biểu tượng Win32/macOS/Linux).
 - `docs/demen-format-spec.md` — [đặc tả định dạng `.demen` v1.0](docs/demen-format-spec.md).
 - `.github/workflows/` — [CI đa nền tảng](.github/workflows/ci.yml) và [phát hành tự động 3 hệ điều hành](.github/workflows/release.yml).
 
